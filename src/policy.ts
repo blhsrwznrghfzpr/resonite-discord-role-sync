@@ -1,9 +1,11 @@
 import { z } from 'zod'
 
 export const uid = z.string().regex(/^U-[a-zA-Z0-9_.-]+$/)
-export const contacts = z.array(z.object({
-  id: uid, contactStatus: z.string(), isAccepted: z.boolean()
-})).transform(list => new Set(list.filter(c =>
+export const contactList = z.array(z.object({
+  id: uid, contactStatus: z.string(), isAccepted: z.boolean(),
+  contactUsername: z.string().nullish(), latestMessageTime: z.string().nullish()
+}))
+export const contacts = contactList.transform(list => new Set(list.filter(c =>
   c.contactStatus === 'Accepted' && c.isAccepted).map(c => c.id)))
 
 export const notice = z.object({ userId: uid, onlineStatus: z.string() })

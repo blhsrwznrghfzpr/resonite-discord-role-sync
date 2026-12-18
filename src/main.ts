@@ -1,3 +1,4 @@
+import { sessionKeeper } from './session.ts'
 import { readFileSync } from 'node:fs'
 import { DatabaseSync } from 'node:sqlite'
 import { Client, Events, GatewayIntentBits, MessageFlags, PermissionFlagsBits,
@@ -31,7 +32,11 @@ const all = () => db.prepare('SELECT * FROM links').all() as Link[]
 const get = (id: string) => db.prepare('SELECT * FROM links WHERE discord=?').get(id) as Link | undefined
 const bot = new Client({ intents: [GatewayIntentBits.Guilds] })
 let dirty = true
-const res = cloud(env.RESONITE_USER_ID, env.RESONITE_SESSION_TOKEN ?? readFileSync('data/token','utf8').trim(), log, () => { dirty = true })
+const token = env.RESONITE_SESSION_TOKEN ?? readFileSync('data/token','utf8').trim()
+const renew = sessionKeeper(env.RESONITE_USER_ID, token, log)
+void renew()
+setInterval(renew, 60000).unref()
+const res = cloud(env.RESONITE_USER_ID, token, log, () => { dirty = true })
 const unknown = new Map<string, number>()
 function desired(link: Link) {
   const id = link.discord
@@ -48,11 +53,12 @@ const command = new SlashCommandBuilder().setName('resonite-sync').setDescriptio
     .addUserOption(o => o.setName('member').setDescription('Discordメンバー').setRequired(true))
     .addStringOption(o => o.setName('id').setDescription('ResoniteのU-ID').setRequired(true)))
   .addSubcommand(c => c.setName('status').setDescription('自分の登録と同期状態を確認'))
-  .addSubcommand(c => c.setName('enable').setDescription('状態の公開と監査ログへの記録に同意して同期')
+  .addSubcommand(c => c.setName('enable').setDescription('状態公開・監査ログに同意し、フレンド申請または承認を行い同期')
     .addStringOption(o => o.setName('id').setDescription('本人のResonite U-IDを確認入力').setRequired(true)))
   .addSubcommand(c => c.setName('disable').setDescription('同期を解除して表示ロールを外す'))
 
-function handle(i: ChatInputCommandInteraction) {
+const enabling = new Map<string, symbol>()
+async function handle(i: ChatInputCommandInteraction) {
   const action = i.options.getSubcommand()
   const id = i.user.id
   if (action === 'link') {
@@ -65,16 +71,29 @@ function handle(i: ChatInputCommandInteraction) {
   }
   const link = get(id)
   if (!link) return '未登録です。管理者に本人確認と登録を依頼してください。'
-  if (action === 'status') return link.res + (link.enabled ? ' 同期有効 / ' + desired(link) : ' 同期停止中') +
+  if (action === 'status') return link.res + (link.enabled ? ' 同期有効 / ' + (res.friends && !res.friends.has(link.res) ? '相互フレンド待ち' : desired(link)) : ' 同期停止中') +
     '。有効化すると状態がサーバー内で公開され、変更は監査ログに残る場合があります。'
   if (action === 'enable') {
     if (i.options.getString('id', true) !== link.res) return '登録先が異なります。管理者に確認してください。'
-    if (!res.friends?.has(link.res)) return '相互フレンドを確認できません。接続状態と登録IDを確認してください。'
-    db.prepare('UPDATE links SET enabled=1 WHERE discord=?').run(id)
-    dirty = true
-    return link.res + ' の同期に同意しました。'
+    if (enabling.has(id)) return '有効化を処理中です。'
+    const attempt = Symbol()
+    enabling.set(id, attempt)
+    try {
+      const result = await res.requestFriend(link.res, dry, () => enabling.get(id) === attempt)
+      if (enabling.get(id) !== attempt || result === 'cancelled') return '有効化を取り消しました。'
+      if (result === 'preview') return '本番ではフレンド申請または承認を行います。本番で再度 enable を実行してください。'
+      if (result === 'blocked') return '申請できない関係です。登録IDとフレンド設定を確認してください。'
+      if (result === 'busy' || result === 'cooldown') return '申請を確認中です。1分後に再度お試しください。'
+      if (result === 'unknown') return '申請結果を確認できません。同期設定は変更していません。1分後に再度 enable を実行してください。'
+      db.prepare('UPDATE links SET enabled=1 WHERE discord=?').run(id)
+      dirty = true
+      if (result === 'pending') return '申請済みです。Resoniteで承認すると同期が始まります。'
+      if (result === 'sent') return 'フレンド申請を送りました。Resoniteで承認すると同期が始まります。'
+      return link.res + ' の同期を有効化しました。相互フレンド確認後に反映します。'
+    } finally { if (enabling.get(id) === attempt) enabling.delete(id) }
   }
   if (action === 'disable') {
+    enabling.delete(id)
     db.prepare('UPDATE links SET enabled=0 WHERE discord=?').run(id)
     res.states.delete(link.res)
     dirty = true
@@ -86,7 +105,8 @@ function handle(i: ChatInputCommandInteraction) {
 bot.on(Events.InteractionCreate, async i => {
   if (!i.isChatInputCommand() || i.guildId !== env.DISCORD_GUILD_ID || i.commandName !== command.name) return
   try {
-    await i.reply({ content: (dry ? '【検証中・ロール変更なし】' : '') + handle(i), flags: MessageFlags.Ephemeral })
+    await i.deferReply({ flags: MessageFlags.Ephemeral })
+    await i.editReply((dry ? '【検証中・ロール変更なし】' : '') + await handle(i))
   } catch { log.warn('Command failed') }
 })
 bot.on(Events.Error, () => log.warn('Discord connection error'))

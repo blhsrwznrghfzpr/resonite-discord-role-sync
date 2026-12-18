@@ -1,3 +1,4 @@
+import { friendRequests } from './request.ts'
 import { HubConnectionBuilder, HttpTransportType, LogLevel } from '@microsoft/signalr'
 import { contacts, notice, classify, type State } from './policy.ts'
 import type { Logger } from 'pino'
@@ -8,6 +9,7 @@ export function cloud(user: string, token: string, log: Logger, changed: () => v
   const hub = new HubConnectionBuilder().withUrl(api + '/hub', {
     headers, skipNegotiation: true, transport: HttpTransportType.WebSockets
   }).configureLogging(LogLevel.None).build()
+  const request = friendRequests(user, headers, payload => hub.invoke('UpdateContact', payload))
   let friends: Set<string> | undefined
   const states = new Map<string, State>()
   const seen = new Map<string,number>()
@@ -89,6 +91,12 @@ export function cloud(user: string, token: string, log: Logger, changed: () => v
     } finally { pending = false }
   }
   return {
+    async requestFriend(id: string, dry: boolean, active: () => boolean) {
+      if (!connected || closed) return 'unknown' as const
+      const result = await request(id, dry, active)
+      nextRefresh = 0
+      return result
+    },
     refresh, states, get friends() { return friends },
     async stop() { closed = true; await hub.stop() }
   }
