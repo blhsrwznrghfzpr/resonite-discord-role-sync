@@ -30,7 +30,7 @@ export function displayRoles(db: DatabaseSync) {
   const save = db.prepare(`INSERT INTO display_roles(guild_id,state,role_id) VALUES(?,?,?)
     ON CONFLICT(guild_id,state) DO UPDATE SET role_id=excluded.role_id`)
 
-  return async function resolve(source: RoleSource, dry: boolean) {
+  return async function resolve(source: RoleSource) {
     const { guildId, roles, hasOverride } = source
     const ids: Partial<Record<State, string>> = {}
     function check(role: DisplayRole) {
@@ -52,7 +52,6 @@ export function displayRoles(db: DatabaseSync) {
     }
     for (const state of states) {
       if (ids[state]) continue
-      if (dry) return
       const role = await source.create({
         name: names[state], permissions: 0n, hoist: false, mentionable: false,
         reason: 'Resonite presence display'

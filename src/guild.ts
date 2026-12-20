@@ -1,7 +1,7 @@
 import type { DatabaseSync } from 'node:sqlite'
 
 // Registrations are shared by one server. Never carry them to a new invite.
-export function guildSelector(db: DatabaseSync, legacyId?: string) {
+export function guildSelector(db: DatabaseSync) {
   db.exec(`CREATE TABLE IF NOT EXISTS sync_guild(
     singleton INTEGER PRIMARY KEY CHECK(singleton=1), guild_id TEXT NOT NULL
   )`)
@@ -13,9 +13,7 @@ export function guildSelector(db: DatabaseSync, legacyId?: string) {
     if (previous.length > 1) throw Error('Multiple servers found in the role database')
     if (previous.length) id = String(previous[0].guild_id)
     else if (db.prepare('SELECT 1 FROM links LIMIT 1').get()) {
-      // Older dry runs could store registrations without creating display roles.
-      if (!legacyId) throw Error('Cannot identify the server for existing registrations')
-      id = legacyId
+      throw Error('Cannot identify the server for existing registrations')
     }
     if (id) save.run(id)
   }

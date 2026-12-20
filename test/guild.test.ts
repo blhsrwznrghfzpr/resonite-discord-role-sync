@@ -8,7 +8,7 @@ import { registrations } from '../src/registration.ts'
 function database() {
   const db = new DatabaseSync(':memory:')
   displayRoles(db)
-  registrations(db, async () => 'mutual', false, () => {})
+  registrations(db, async () => 'mutual', () => {})
   return db
 }
 
@@ -17,7 +17,7 @@ const other = { available: true }
 
 test('waits for an invite and handles a late join without a restart', () => {
   const db = database()
-  const select = guildSelector(db, 'unused-old-setting')
+  const select = guildSelector(db)
   const guilds = new Map<string, typeof first>()
   assert.match(String(select(guilds)), /invite/)
   guilds.set('a', first)
@@ -54,7 +54,4 @@ test('legacy registrations without roles cannot migrate to an unrelated server',
   const db = database()
   db.exec("INSERT INTO links VALUES('member','U-member',1)")
   assert.throws(() => guildSelector(db), /existing registrations/)
-  const select = guildSelector(db, 'a')
-  assert.match(String(select(new Map([['b', other]]))), /saved/)
-  assert.equal(guildSelector(db)(new Map([['a', first]])), first)
 })

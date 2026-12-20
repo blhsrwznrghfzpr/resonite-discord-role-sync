@@ -16,7 +16,6 @@ const log = pino()
 const cfg = z.object({
   DISCORD_BOT_TOKEN: z.string().min(1),
   RESONITE_USER_ID: uid, RESONITE_SESSION_TOKEN: z.string().min(1).optional(),
-  DRY_RUN: z.enum(['true','false']).default('true'),
   DATABASE_PATH: z.string().default('data/bot.sqlite')
 }).safeParse(process.env)
 if (!cfg.success) {
@@ -24,7 +23,6 @@ if (!cfg.success) {
   process.exit(1)
 }
 const env = cfg.data
-const dry = env.DRY_RUN === 'true'
 const db = new DatabaseSync(env.DATABASE_PATH)
 const resolveRoles = displayRoles(db)
 const bot = new Client({ intents: [GatewayIntentBits.Guilds] })
@@ -35,14 +33,14 @@ void renew()
 setInterval(renew, 60000).unref()
 const res = cloud(env.RESONITE_USER_ID, token, log, () => { dirty = true })
 const unknown = new Map<string, number>()
-const { get, all, enable, disable } = registrations(db, res.requestFriend, dry, previous => {
+const { get, all, enable, disable } = registrations(db, res.requestFriend, previous => {
   if (previous) {
     res.states.delete(previous.res)
     unknown.delete(previous.discord)
   }
   dirty = true
 })
-const selectGuild = guildSelector(db, process.env.DISCORD_GUILD_ID)
+const selectGuild = guildSelector(db)
 let activeGuild: Guild | undefined
 
 function desired(link: Link) {
@@ -72,7 +70,7 @@ bot.on(Events.InteractionCreate, async i => {
   if (!commands.some(command => command.name === i.commandName)) return
   try {
     await i.deferReply({ flags: MessageFlags.Ephemeral })
-    await i.editReply((dry ? '【検証中・ロール変更なし】' : '') + await handle(i))
+    await i.editReply(await handle(i))
   } catch { log.warn('Command failed') }
 })
 bot.on(Events.Error, () => log.warn('Discord connection error'))
@@ -94,11 +92,7 @@ async function reconcile(guild: Guild) {
         log.info({ name: options.name }, 'Created display role')
         return role
       }
-    }, dry)
-    if (!ids) {
-      log.info('Dry run: display roles would be created before member sync')
-      return
-    }
+    })
     const { online, offline } = ids
     for (const link of all()) {
       try {
@@ -106,10 +100,6 @@ async function reconcile(guild: Guild) {
         if (goal === 'hold') continue
         const member = await guild.members.fetch({user: link.discord, force: true})
         const plan = changes(goal, new Set(member.roles.cache.keys()), online, offline)
-        if (dry) {
-          if (plan.length) log.info({ goal, actions: plan.length }, 'Dry run')
-          continue
-        }
         for (const step of plan) {
           const latest = get(link.discord)
           if (!latest || latest.res !== link.res || desired(latest) !== goal) break
@@ -147,7 +137,7 @@ bot.once(Events.ClientReady, client => {
         if (!guild.available || client.guilds.cache.get(guild.id) !== guild) return
         activeGuild = guild
         dirty = true
-        log.info({ dry }, 'Discord ready')
+        log.info('Discord ready')
       } catch {
         log.warn('Discord command registration failed. Retrying in 30 seconds.')
         retryAt = Date.now() + 30000

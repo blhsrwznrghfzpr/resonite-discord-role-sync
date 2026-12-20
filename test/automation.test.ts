@@ -39,15 +39,14 @@ test('rejected sessions back off', async t => {
   await renew()
   assert.equal(calls,1)
 })
-test('new request sends only once, verifies ID and respects dry run and cancellation',async t => {
+test('new request sends only once, verifies ID and respects cancellation',async t => {
   const sent: Record<string,unknown>[] = []
   t.mock.method(globalThis,'fetch',async (url:string) => Response.json(url.endsWith('/contacts') ? [] : {username:'Alice'}))
   const request = friendRequests('U-bot',{},async data => {sent.push(data); return true})
-  assert.equal(await request('U-bot',false,active),'blocked')
-  assert.equal(await request('U-alice',true,active),'preview')
-  assert.equal(await request('U-alice',false,()=>false),'cancelled')
-  assert.deepEqual(await Promise.all([request('U-alice',false,active),request('U-alice',false,active)]),['sent','busy'])
-  assert.equal(await request('U-alice',false,active),'cooldown')
+  assert.equal(await request('U-bot',active),'blocked')
+  assert.equal(await request('U-alice',()=>false),'cancelled')
+  assert.deepEqual(await Promise.all([request('U-alice',active),request('U-alice',active)]),['sent','busy'])
+  assert.equal(await request('U-alice',active),'cooldown')
   assert.equal(sent.length,1)
   assert.equal(sent[0].id,'U-alice')
   assert.equal(sent[0].ownerId,'U-bot')
@@ -59,12 +58,12 @@ test('existing relationships and incoming requests', async t => {
   let isAccepted = false
   t.mock.method(globalThis,'fetch',async () => Response.json([{id:'U-a',contactStatus,isAccepted,contactUsername:'Alice'}]))
   const request = friendRequests('U-bot',{},async () => { calls++; return true })
-  assert.equal(await request('U-a',false,active),'pending')
+  assert.equal(await request('U-a',active),'pending')
   isAccepted = true
-  assert.equal(await request('U-a',false,active),'mutual')
-  for (contactStatus of ['Blocked','Ignored','Unknown']) assert.equal(await request('U-a',false,active),'blocked')
+  assert.equal(await request('U-a',active),'mutual')
+  for (contactStatus of ['Blocked','Ignored','Unknown']) assert.equal(await request('U-a',active),'blocked')
   contactStatus = 'Requested'
-  assert.equal(await request('U-a',false,active),'accepted')
+  assert.equal(await request('U-a',active),'accepted')
   assert.equal(calls,1)
 })
 test('failed lookup or rejected update never reports success', async t => {
@@ -72,7 +71,7 @@ test('failed lookup or rejected update never reports success', async t => {
   t.mock.method(globalThis,'fetch',async () => unavailable ? new Response(null,{status:500}) :
     Response.json([{id:'U-a',contactStatus:'Requested',isAccepted:true,contactUsername:'Alice'}]))
   const request = friendRequests('U-bot',{},async () => false)
-  assert.equal(await request('U-a',false,active),'unknown')
+  assert.equal(await request('U-a',active),'unknown')
   unavailable = false
-  assert.equal(await request('U-a',false,active),'unknown')
+  assert.equal(await request('U-a',active),'unknown')
 })

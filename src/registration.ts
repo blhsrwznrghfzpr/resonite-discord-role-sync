@@ -6,7 +6,7 @@ export const registrationHelp = '自分の Resonite U-ID で /enable id:U-... �
 export const disclosure = '有効化すると状態がサーバー内で公開され、変更は監査ログに残る場合があります。'
 
 export function registrations(db: DatabaseSync, request: ReturnType<typeof friendRequests>,
-  dry: boolean, changed: (previous?: Link) => void) {
+  changed: (previous?: Link) => void) {
   db.exec('CREATE TABLE IF NOT EXISTS links(discord TEXT PRIMARY KEY, res TEXT UNIQUE NOT NULL, enabled INTEGER NOT NULL DEFAULT 0)')
   const get = (id: string) => db.prepare('SELECT * FROM links WHERE discord=?').get(id) as Link | undefined
   const all = () => db.prepare('SELECT * FROM links').all() as Link[]
@@ -30,9 +30,8 @@ export function registrations(db: DatabaseSync, request: ReturnType<typeof frien
     reserved.add(value)
     const active = () => pending.get(id) === value
     try {
-      const result = await request(value, dry, active)
+      const result = await request(value, active)
       if (!active() || result === 'cancelled') return '有効化を取り消しました。'
-      if (result === 'preview') return '本番ではフレンド申請または承認を行います。本番で再度 /enable を実行してください。'
       if (result === 'blocked') return '申請できない関係です。U-ID とフレンド設定を確認してください。'
       if (result === 'busy' || result === 'cooldown') return '申請を確認中です。1分後に再度お試しください。'
       if (result === 'unknown') return '申請結果を確認できません。同期設定は変更していません。1分後に再度 /enable を実行してください。'

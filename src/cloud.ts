@@ -91,9 +91,9 @@ export function cloud(user: string, token: string, log: Logger, changed: () => v
     } finally { pending = false }
   }
   return {
-    async requestFriend(id: string, dry: boolean, active: () => boolean) {
+    async requestFriend(id: string, active: () => boolean) {
       if (!connected || closed) return 'unknown' as const
-      const result = await request(id, dry, active)
+      const result = await request(id, active)
       nextRefresh = 0
       return result
     },
