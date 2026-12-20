@@ -2,7 +2,7 @@ import type { DatabaseSync } from 'node:sqlite'
 import { uid, type Link } from './policy.ts'
 import type { friendRequests } from './request.ts'
 
-export const registrationHelp = '自分の Resonite U-ID で /resonite-sync enable id:U-... を実行してください。'
+export const registrationHelp = '自分の Resonite U-ID で /enable id:U-... を実行してください。'
 export const disclosure = '有効化すると状態がサーバー内で公開され、変更は監査ログに残る場合があります。'
 
 export function registrations(db: DatabaseSync, request: ReturnType<typeof friendRequests>,
@@ -23,7 +23,7 @@ export function registrations(db: DatabaseSync, request: ReturnType<typeof frien
     if (pending.has(id) || reserved.has(value)) return '有効化を処理中です。少し待ってからお試しください。'
     const previous = get(id)
     if (previous?.enabled && previous.res !== value) {
-      return '別の U-ID で同期中です。変更するには /resonite-sync disable で停止してください。'
+      return '別の U-ID で同期中です。変更するには /disable で停止してください。'
     }
     if (taken.get(value, id)) return 'その U-ID はすでに登録されています。'
     pending.set(id, value)
@@ -32,10 +32,10 @@ export function registrations(db: DatabaseSync, request: ReturnType<typeof frien
     try {
       const result = await request(value, dry, active)
       if (!active() || result === 'cancelled') return '有効化を取り消しました。'
-      if (result === 'preview') return '本番ではフレンド申請または承認を行います。本番で再度 enable を実行してください。'
+      if (result === 'preview') return '本番ではフレンド申請または承認を行います。本番で再度 /enable を実行してください。'
       if (result === 'blocked') return '申請できない関係です。U-ID とフレンド設定を確認してください。'
       if (result === 'busy' || result === 'cooldown') return '申請を確認中です。1分後に再度お試しください。'
-      if (result === 'unknown') return '申請結果を確認できません。同期設定は変更していません。1分後に再度 enable を実行してください。'
+      if (result === 'unknown') return '申請結果を確認できません。同期設定は変更していません。1分後に再度 /enable を実行してください。'
       save.run(id, value)
       if (!previous?.enabled) changed(previous)
       if (result === 'pending') return '登録しました。申請済みです。Resonite で承認すると同期が始まります。'

@@ -2,18 +2,19 @@ import { sessionKeeper } from './session.ts'
 import { readFileSync } from 'node:fs'
 import { DatabaseSync } from 'node:sqlite'
 import { Client, Events, GatewayIntentBits, MessageFlags,
-  SlashCommandBuilder, type ChatInputCommandInteraction } from 'discord.js'
+  type ChatInputCommandInteraction, type Guild } from 'discord.js'
 import { pino } from 'pino'
 import { z } from 'zod'
 import { changes, target, uid, type Link } from './policy.ts'
 import { cloud } from './cloud.ts'
 import { displayRoles, DisplayRoleError } from './roles.ts'
 import { registrations, registrationHelp, disclosure } from './registration.ts'
+import { guildSelector } from './guild.ts'
+import { commands, registerCommands } from './commands.ts'
 
 const log = pino()
-const snowflake = z.string().regex(/^\d{17,20}$/)
 const cfg = z.object({
-  DISCORD_BOT_TOKEN: z.string().min(1), DISCORD_GUILD_ID: snowflake,
+  DISCORD_BOT_TOKEN: z.string().min(1),
   RESONITE_USER_ID: uid, RESONITE_SESSION_TOKEN: z.string().min(1).optional(),
   DRY_RUN: z.enum(['true','false']).default('true'),
   DATABASE_PATH: z.string().default('data/bot.sqlite')
@@ -41,6 +42,9 @@ const { get, all, enable, disable } = registrations(db, res.requestFriend, dry, 
   }
   dirty = true
 })
+const selectGuild = guildSelector(db, process.env.DISCORD_GUILD_ID)
+let activeGuild: Guild | undefined
+
 function desired(link: Link) {
   const id = link.discord
   const expiry = unknown.get(id) ?? Date.now() + 300000
@@ -51,14 +55,8 @@ function desired(link: Link) {
   return result
 }
 
-const command = new SlashCommandBuilder().setName('resonite-sync').setDescription('Resoniteの表示ロール')
-  .addSubcommand(c => c.setName('enable').setDescription('自分のU-IDを登録して同期を有効化します。状態公開・監査ログ・フレンド申請または承認に同意します')
-    .addStringOption(o => o.setName('id').setDescription('自分のResoniteユーザーID（U-から始まるID）').setRequired(true)))
-  .addSubcommand(c => c.setName('status').setDescription('自分の登録と同期状態を確認'))
-  .addSubcommand(c => c.setName('disable').setDescription('同期を解除して表示ロールを外す'))
-
 async function handle(i: ChatInputCommandInteraction) {
-  const action = i.options.getSubcommand()
+  const action = i.commandName
   const id = i.user.id
   if (action === 'enable') return enable(id, i.options.getString('id', true))
   if (action === 'disable') return disable(id)
@@ -70,7 +68,8 @@ async function handle(i: ChatInputCommandInteraction) {
 }
 
 bot.on(Events.InteractionCreate, async i => {
-  if (!i.isChatInputCommand() || i.guildId !== env.DISCORD_GUILD_ID || i.commandName !== command.name) return
+  if (!i.isChatInputCommand() || !activeGuild?.available || i.guildId !== activeGuild.id) return
+  if (!commands.some(command => command.name === i.commandName)) return
   try {
     await i.deferReply({ flags: MessageFlags.Ephemeral })
     await i.editReply((dry ? '【検証中・ロール変更なし】' : '') + await handle(i))
@@ -79,13 +78,12 @@ bot.on(Events.InteractionCreate, async i => {
 bot.on(Events.Error, () => log.warn('Discord connection error'))
 let busy = false
 let nextCheck = 0
-async function reconcile() {
+async function reconcile(guild: Guild) {
   if (busy || !bot.isReady() || (!dirty && Date.now() < nextCheck)) return
   busy = true
   dirty = false
   nextCheck = Date.now() + 60000
   try {
-    const guild = await bot.guilds.fetch(env.DISCORD_GUILD_ID)
     const ids = await resolveRoles({
       guildId: guild.id,
       roles: await guild.roles.fetch(),
@@ -127,23 +125,47 @@ async function reconcile() {
   finally { busy = false }
 }
 
-bot.once(Events.ClientReady, async client => {
-  try {
-    const guild = await client.guilds.fetch(env.DISCORD_GUILD_ID)
-    await guild.commands.create(command)
-    log.info({ dry }, 'Discord ready')
-    const timer = setInterval(() => {
-      void res.refresh(all().filter(l => l.enabled).map(l => l.res))
-      void reconcile()
-    }, 2000)
-    async function shutdown() {
-      clearInterval(timer)
-      await res.stop()
-      await client.destroy()
-      process.exit(0)
+bot.once(Events.ClientReady, client => {
+  let waiting = ''
+  let registering = false
+  let retryAt = 0
+  async function tick() {
+    if (!client.isReady() || registering) return
+    const guild = selectGuild(client.guilds.cache)
+    if (typeof guild === 'string') {
+      activeGuild = undefined
+      if (waiting !== guild) log.info(guild)
+      waiting = guild
+      return
     }
-    process.once('SIGTERM', shutdown)
-    process.once('SIGINT', shutdown)
-  } catch { log.error('Discord initialization failed'); process.exit(1) }
+    waiting = ''
+    if (activeGuild !== guild) {
+      if (Date.now() < retryAt) return
+      registering = true
+      try {
+        await registerCommands(guild.commands)
+        if (!guild.available || client.guilds.cache.get(guild.id) !== guild) return
+        activeGuild = guild
+        dirty = true
+        log.info({ dry }, 'Discord ready')
+      } catch {
+        log.warn('Discord command registration failed. Retrying in 30 seconds.')
+        retryAt = Date.now() + 30000
+        return
+      } finally { registering = false }
+    }
+    void res.refresh(all().filter(l => l.enabled).map(l => l.res))
+    void reconcile(guild)
+  }
+  const timer = setInterval(tick, 2000)
+  void tick()
+  async function shutdown() {
+    clearInterval(timer)
+    await res.stop()
+    await client.destroy()
+    process.exit(0)
+  }
+  process.once('SIGTERM', shutdown)
+  process.once('SIGINT', shutdown)
 })
 bot.login(env.DISCORD_BOT_TOKEN).catch(() => { log.error('Discord login failed'); process.exit(1) })
