@@ -82,3 +82,56 @@ test('concurrent attempts reserve both IDs and disable cancels a first registrat
   await links.enable('b','U-1')
   assert.equal(links.get('b')?.enabled, 1)
 })
+
+test('exact username lookup stores the canonical ID and prevents duplicate links', async t => {
+  const urls: string[] = []
+  t.mock.method(globalThis, 'fetch', async (url: string) => {
+    urls.push(url)
+    return Response.json({ username:'テスト A', id:'U-123' })
+  })
+  const sent: string[] = []
+  const links = setup(async id => { sent.push(id); return 'sent' })
+  await links.enable('a', null, ' テスト A ')
+  assert.deepEqual(urls, ['https://api.resonite.com/users/' + encodeURIComponent('テスト A') + '?byUsername=true'])
+  assert.equal(links.get('a')?.res, 'U-123')
+  await links.enable('b', 'U-123')
+  await links.enable('b', null, 'テスト A')
+  assert.deepEqual(sent, ['U-123'])
+})
+
+test('missing or conflicting options, bad responses and partial matches never send requests', async t => {
+  const responses = [
+    Response.json({username:'Alice2', id:'U-123'}),
+    Response.json({username:'alice', id:'U-123'}),
+    Response.json({username:'Alice', id:'invalid'}),
+    new Response(null, {status:404}), new Response(null, {status:500})
+  ]
+  let lookups = 0
+  t.mock.method(globalThis, 'fetch', async () => responses[lookups++])
+  const links = setup(async () => assert.fail())
+  await links.enable('a', null)
+  await links.enable('a', 'U-123', 'Alice')
+  await links.enable('a', null, '..')
+  assert.equal(lookups, 0)
+  for (const _ of responses) await links.enable('a', null, 'Alice')
+  assert.equal(lookups, responses.length)
+  assert.equal(links.all().length, 0)
+})
+
+test('disable during lookup cancels the original attempt even after another enable', async t => {
+  let release!: () => void
+  const gate = new Promise<void>(resolve => { release = resolve })
+  t.mock.method(globalThis, 'fetch', async () => {
+    await gate
+    return Response.json({username:'Alice', id:'U-123'})
+  })
+  const sent: string[] = []
+  const links = setup(async id => { sent.push(id); return 'mutual' })
+  const first = links.enable('a', null, 'Alice')
+  links.disable('a')
+  const second = links.enable('a', null, 'Alice')
+  release()
+  assert.match(await first, /取り消し/)
+  await second
+  assert.deepEqual(sent, ['U-123'])
+})

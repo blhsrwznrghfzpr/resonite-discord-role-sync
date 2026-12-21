@@ -56,7 +56,7 @@ function desired(link: Link) {
 async function handle(i: ChatInputCommandInteraction) {
   const action = i.commandName
   const id = i.user.id
-  if (action === 'enable') return enable(id, i.options.getString('id', true))
+  if (action === 'enable') return enable(id, i.options.getString('id'), i.options.getString('username'))
   if (action === 'disable') return disable(id)
   if (action !== 'status') return registrationHelp
   const link = get(id)

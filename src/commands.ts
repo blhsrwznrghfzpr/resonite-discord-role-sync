@@ -2,8 +2,9 @@ import { ApplicationCommandType, SlashCommandBuilder, type GuildApplicationComma
 
 export const commands = [
   new SlashCommandBuilder().setName('enable')
-    .setDescription('自分のU-IDを登録して同期を有効化します。状態公開・監査ログ・フレンド申請または承認に同意します')
-    .addStringOption(o => o.setName('id').setDescription('自分のResoniteユーザーID（U-から始まるID）').setRequired(true)),
+    .setDescription('ユーザー名かU-IDで同期を有効化します。状態公開・監査ログ・フレンド申請または承認に同意します')
+    .addStringOption(o => o.setName('username').setDescription('自分のResoniteユーザー名（完全一致、idとは併用不可）'))
+    .addStringOption(o => o.setName('id').setDescription('自分のResoniteユーザーID（U-から始まるID、usernameとは併用不可）')),
   new SlashCommandBuilder().setName('status').setDescription('自分のResoniteの登録と同期状態を確認'),
   new SlashCommandBuilder().setName('disable').setDescription('Resoniteの同期を解除して表示ロールを外す')
 ]
