@@ -1,28 +1,10 @@
-import { z } from 'zod'
-
-export const uid = z.string().regex(/^U-[a-zA-Z0-9_.-]+$/)
-export const contactList = z.array(z.object({
-  id: uid, contactStatus: z.string(), isAccepted: z.boolean(),
-  contactUsername: z.string().nullish(), latestMessageTime: z.string().nullish()
-}))
-export const contacts = contactList.transform(list => new Set(list.filter(c =>
-  c.contactStatus === 'Accepted' && c.isAccepted).map(c => c.id)))
-
-export const notice = z.object({ userId: uid, onlineStatus: z.string() })
-export type State = 'online' | 'offline'
-export function classify(value: string): State | undefined {
-  switch (value.toLowerCase()) {
-    case 'online': case 'away': case 'busy': case 'sociable': return 'online'
-    case 'invisible': case 'offline': return 'offline'
-  }
-}
+import type { Presence, State } from './resonite/index.ts'
 
 export type Link = { discord: string, res: string, enabled: number }
 export type Target = State | 'clear' | 'hold'
-export function target(link: Link, friends: Set<string> | undefined,
-                       state: State | undefined, expired: boolean): Target {
-  if (!link.enabled || (friends && !friends.has(link.res))) return 'clear'
-  if (friends && state) return state
+export function target(link: Link, { mutual, state }: Presence, expired: boolean): Target {
+  if (!link.enabled || mutual === false) return 'clear'
+  if (mutual && state) return state
   return expired ? 'clear' : 'hold'
 }
 

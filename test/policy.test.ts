@@ -1,16 +1,18 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { classify, contacts, target, changes, notice } from '../src/policy.ts'
+import { target, changes } from '../src/policy.ts'
+import { classify } from '../src/resonite/presence.ts'
+import { mutualFriends } from '../src/resonite/contacts.ts'
+import { contactList, notice } from '../src/resonite/types.ts'
 
 const link = { discord: '1', res: 'U-a', enabled: 1 }
-const friends = new Set(['U-a'])
 test('only mutual contacts', () => {
-  assert.deepEqual(contacts.parse([
+  assert.deepEqual(mutualFriends(contactList.parse([
     { id:'U-a', contactStatus:'Accepted', isAccepted:true },
     { id:'U-b', contactStatus:'Requested', isAccepted:true },
     { id:'U-c', contactStatus:'Accepted', isAccepted:false }
-  ]), friends)
-  assert.throws(() => contacts.parse([{id:'U-x'}]))
+  ])), new Set(['U-a']))
+  assert.throws(() => contactList.parse([{id:'U-x'}]))
 })
 test('presence classification and minimal payload', () => {
   for (const v of ['Busy','Away','Sociable','Online']) assert.equal(classify(v),'online')
@@ -20,14 +22,14 @@ test('presence classification and minimal payload', () => {
     { userId:'U-a',onlineStatus:'Busy' })
 })
 test('withdrawal and friendship loss override cached presence', () => {
-  assert.equal(target({...link, enabled:0}, friends,'online',false),'clear')
-  assert.equal(target(link, new Set(),'online',false),'clear')
-  assert.equal(target(link, friends,'online',false),'online')
+  assert.equal(target({...link, enabled:0}, {mutual:true,state:'online'},false),'clear')
+  assert.equal(target(link, {mutual:false,state:'online'},false),'clear')
+  assert.equal(target(link, {mutual:true,state:'online'},false),'online')
 })
 test('disconnection holds then clears, never infers offline', () => {
-  assert.equal(target(link,undefined,'online',false),'hold')
-  assert.equal(target(link,friends,undefined,false),'hold')
-  assert.equal(target(link,undefined,undefined,true),'clear')
+  assert.equal(target(link,{mutual:undefined,state:'online'},false),'hold')
+  assert.equal(target(link,{mutual:true,state:undefined},false),'hold')
+  assert.equal(target(link,{mutual:undefined,state:undefined},true),'clear')
 })
 test('only touch display roles, remove before adding, repeat safely', () => {
   const roles = new Set(['other','off'])

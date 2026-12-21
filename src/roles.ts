@@ -1,5 +1,5 @@
 import type { DatabaseSync } from 'node:sqlite'
-import type { State } from './policy.ts'
+import type { State } from './resonite/index.ts'
 
 const names = { online: 'Resonite Online', offline: 'Resonite Offline' }
 const states = ['online', 'offline'] as const

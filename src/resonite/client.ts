@@ -1,0 +1,100 @@
+import { HubConnectionBuilder, HttpTransportType, LogLevel } from '@microsoft/signalr'
+import { api, authorization } from './api.ts'
+import { fetchContacts, friendRequests, mutualFriends } from './contacts.ts'
+import { trackPresence } from './presence.ts'
+import { sessionKeeper } from './session.ts'
+import { uid, type Logger, type RequestFriend } from './types.ts'
+
+type ClientOptions = {
+  userId: string
+  token: string
+  log: Logger
+  onChange: () => void
+}
+
+export type ResoniteClient = ReturnType<typeof createResoniteClient>
+
+export function createResoniteClient({ userId, token, log, onChange }: ClientOptions) {
+  uid.parse(userId)
+  if (!token) throw Error('Missing Resonite session token')
+  const headers = authorization(userId, token)
+  const hub = new HubConnectionBuilder().withUrl(api + '/hub', {
+    headers, skipNegotiation: true, transport: HttpTransportType.WebSockets
+  }).configureLogging(LogLevel.None).build()
+  const request = friendRequests(userId, headers, payload => hub.invoke('UpdateContact', payload))
+  const presence = trackPresence(onChange)
+  const renew = sessionKeeper(userId, token, log)
+  void renew()
+  const renewal = setInterval(renew, 60000).unref()
+
+  let generation = 0
+  let connected = false
+  let nextStart = 0
+  let failures = 0
+  let nextRefresh = 0
+  let pending = false
+  let closed = false
+
+  function disconnect() {
+    generation++
+    connected = false
+    presence.setFriends(undefined)
+  }
+  hub.onclose(() => {
+    if (closed) return
+    disconnect()
+    log.warn('SignalR disconnected')
+  })
+  hub.on('ReceiveStatusUpdate', presence.receive)
+
+  async function refresh(ids: readonly string[]) {
+    if (closed) return
+    if (presence.watch(ids)) nextRefresh = 0
+    if (pending || Date.now() < nextStart || (connected && Date.now() < nextRefresh)) return
+    pending = true
+    const epoch = generation
+    // A new watch or friend request can make another refresh due while we wait.
+    nextRefresh = Date.now() + 60000
+    try {
+      if (!connected) {
+        await hub.start()
+        if (generation !== epoch) return
+        connected = true
+        failures = nextStart = 0
+        log.info('SignalR connected')
+      }
+      const current = mutualFriends(await fetchContacts(userId, headers, log))
+      if (generation !== epoch) return
+      presence.setFriends(current)
+      for (const id of ids) {
+        if (epoch !== generation) return
+        if (current.has(id) && presence.isWatched(id)) await hub.send('RequestStatus', id, true)
+      }
+      failures = 0
+    } catch {
+      if (generation !== epoch) return
+      disconnect()
+      nextStart = Date.now() + Math.min(300000, 5000 * 2 ** failures++)
+      log.warn('Resonite sync failed; retry scheduled. Verify session and network.')
+      await hub.stop().catch(() => {})
+    } finally { pending = false }
+  }
+
+  const requestFriend: RequestFriend = async (id, active) => {
+    if (!connected || closed) return 'unknown'
+    const epoch = generation
+    const result = await request(id, () => epoch === generation && active())
+    nextRefresh = 0
+    return result
+  }
+
+  async function stop() {
+    if (closed) return
+    closed = true
+    clearInterval(renewal)
+    disconnect()
+    await hub.stop()
+  }
+
+  return { refresh, requestFriend, getPresence: presence.getPresence, forget: presence.forget, stop }
+}

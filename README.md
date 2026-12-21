@@ -88,3 +88,14 @@ Bot は Discord の参加先を確認し、初回は参加先が1件になった
 ## 開発
 
 Node.js 24 で `npm ci`、`npm run check`、`npm test`。テストは実アカウントを使用しません。Docker ビルド時も型チェックとテストを実行します。
+
+### Resonite 内部ライブラリ
+
+アプリからは `src/resonite/index.ts` を経由して利用します。ライブラリは Discord、SQLite、環境変数やファイルに依存しません。ログイン画面とトークンの保存は `src/login.ts`、同意と登録の管理は `src/registration.ts`、表示ロールの判断は `src/policy.ts` が担当します。
+
+- `createSession({ userId, username, password, secretMachineId, totp })` はログイン先の U-ID を照合してトークンを返します。`totp` は省略できます。
+- `resolveUsername(name)` は完全一致したユーザーの U-ID を返します。該当者がいなければ `undefined` を返し、通信障害時は例外を投げます。
+- `createResoniteClient({ userId, token, log, onChange })` は既存のセッションの延長を開始します。呼び出し側は定期的に `client.refresh(ids)` に監視対象の U-ID 一覧を渡します。初回に SignalR へ接続し、以降の再接続と取得間隔は内部で管理します。
+- `onChange` 通知時は `client.getPresence(id)` で相互フレンド判定の `mutual` とオンライン状態の `state` を取得できます。どちらも未確認なら `undefined` です。
+- `client.requestFriend(id, active)` は明示的な同意を得たときだけ呼びます。`active` は送信直前に同意が有効かを返す関数です。
+- 監視を解除するときは `client.forget(id)` でキャッシュを破棄し、次回以降の `refresh` からその ID を除きます。終了時は `await client.stop()` で接続とセッション延長タイマーを停止します。

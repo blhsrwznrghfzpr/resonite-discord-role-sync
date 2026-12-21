@@ -1,8 +1,8 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { pino } from 'pino'
-import { sessionKeeper } from '../src/session.ts'
-import { friendRequests } from '../src/request.ts'
+import { sessionKeeper } from '../src/resonite/session.ts'
+import { friendRequests } from '../src/resonite/contacts.ts'
 
 const log = pino({ enabled:false })
 const active = () => true

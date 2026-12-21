@@ -1,12 +1,11 @@
-import { sessionKeeper } from './session.ts'
 import { readFileSync } from 'node:fs'
 import { DatabaseSync } from 'node:sqlite'
 import { Client, Events, GatewayIntentBits, MessageFlags,
   type ChatInputCommandInteraction, type Guild } from 'discord.js'
 import { pino } from 'pino'
 import { z } from 'zod'
-import { changes, target, uid, type Link } from './policy.ts'
-import { cloud } from './cloud.ts'
+import { changes, target, type Link } from './policy.ts'
+import { createResoniteClient, uid } from './resonite/index.ts'
 import { displayRoles, DisplayRoleError } from './roles.ts'
 import { registrations, registrationHelp, disclosure } from './registration.ts'
 import { guildSelector } from './guild.ts'
@@ -28,14 +27,13 @@ const resolveRoles = displayRoles(db)
 const bot = new Client({ intents: [GatewayIntentBits.Guilds] })
 let dirty = true
 const token = env.RESONITE_SESSION_TOKEN ?? readFileSync('data/token','utf8').trim()
-const renew = sessionKeeper(env.RESONITE_USER_ID, token, log)
-void renew()
-setInterval(renew, 60000).unref()
-const res = cloud(env.RESONITE_USER_ID, token, log, () => { dirty = true })
+const res = createResoniteClient({
+  userId: env.RESONITE_USER_ID, token, log, onChange: () => { dirty = true }
+})
 const unknown = new Map<string, number>()
 const { get, all, enable, disable } = registrations(db, res.requestFriend, previous => {
   if (previous) {
-    res.states.delete(previous.res)
+    res.forget(previous.res)
     unknown.delete(previous.discord)
   }
   dirty = true
@@ -46,8 +44,9 @@ let activeGuild: Guild | undefined
 function desired(link: Link) {
   const id = link.discord
   const expiry = unknown.get(id) ?? Date.now() + 300000
-  const result = target(link, res.friends, res.states.get(link.res), Date.now() >= expiry)
-  if (link.enabled && (!res.friends || (res.friends.has(link.res) && !res.states.has(link.res)))) {
+  const presence = res.getPresence(link.res)
+  const result = target(link, presence, Date.now() >= expiry)
+  if (link.enabled && presence.mutual !== false && !presence.state) {
     unknown.set(id, expiry)
   } else unknown.delete(id)
   return result
@@ -61,7 +60,7 @@ async function handle(i: ChatInputCommandInteraction) {
   if (action !== 'status') return registrationHelp
   const link = get(id)
   if (!link) return '未登録です。' + registrationHelp + '\n' + disclosure
-  const status = res.friends && !res.friends.has(link.res) ? '相互フレンド待ち' : desired(link)
+  const status = res.getPresence(link.res).mutual === false ? '相互フレンド待ち' : desired(link)
   return link.res + (link.enabled ? ' 同期有効 / ' + status : ' 同期停止中') + '。\n' + disclosure
 }
 

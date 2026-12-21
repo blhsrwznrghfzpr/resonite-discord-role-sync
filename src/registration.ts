@@ -1,12 +1,11 @@
-import { resolveUsername } from './username.ts'
 import type { DatabaseSync } from 'node:sqlite'
-import { uid, type Link } from './policy.ts'
-import type { friendRequests } from './request.ts'
+import type { Link } from './policy.ts'
+import { resolveUsername, uid, type RequestFriend } from './resonite/index.ts'
 
 export const registrationHelp = '自分の Resonite ユーザー名で /enable username:名前 または /enable id:U-... のどちらか一方を指定してください。'
 export const disclosure = '有効化すると状態がサーバー内で公開され、変更は監査ログに残る場合があります。'
 
-export function registrations(db: DatabaseSync, request: ReturnType<typeof friendRequests>,
+export function registrations(db: DatabaseSync, request: RequestFriend,
   changed: (previous?: Link) => void) {
   db.exec('CREATE TABLE IF NOT EXISTS links(discord TEXT PRIMARY KEY, res TEXT UNIQUE NOT NULL, enabled INTEGER NOT NULL DEFAULT 0)')
   const get = (id: string) => db.prepare('SELECT * FROM links WHERE discord=?').get(id) as Link | undefined

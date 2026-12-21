@@ -1,28 +1,35 @@
-import { z } from 'zod'
-import { contactList, uid } from './policy.ts'
+import { request } from './api.ts'
+import { fetchUsername } from './users.ts'
+import { contactList, uid, type Contact, type Logger, type RequestFriend } from './types.ts'
+
+export async function fetchContacts(owner: string, headers: HeadersInit, log?: Logger) {
+  const response = await request('/users/' + uid.parse(owner) + '/contacts', { headers })
+  if (!response.ok) {
+    log?.warn('Contacts unavailable (HTTP ' + response.status + '). Check session token.')
+    throw Error('Contact lookup failed')
+  }
+  return contactList.parse(await response.json())
+}
+
+export function mutualFriends(list: Contact[]) {
+  return new Set(list.filter(c => c.contactStatus === 'Accepted' && c.isAccepted).map(c => c.id))
+}
 
 type Send = (payload: Record<string, unknown>) => Promise<unknown>
-export function friendRequests(owner: string, headers: Record<string, string>, send: Send) {
+export function friendRequests(owner: string, headers: HeadersInit, send: Send): RequestFriend {
   const inFlight = new Set<string>()
   const recent = new Map<string, number>()
-  async function read(path: string) {
-    const response = await fetch('https://api.resonite.com/users/' + path, {
-      headers, redirect: 'error', signal: AbortSignal.timeout(15000)
-    })
-    if (!response.ok) throw Error('Contact lookup failed')
-    return response.json()
-  }
-  return async function request(id: string, active: () => boolean) {
+  return async (id, active) => {
     if (!uid.safeParse(id).success || owner === id) return 'blocked'
     if (inFlight.has(id)) return 'busy'
     inFlight.add(id)
     try {
-      const list = contactList.parse(await read(owner + '/contacts'))
+      const list = await fetchContacts(owner, headers)
       const entry = list.find(c => c.id === id)
       if (entry?.contactStatus === 'Accepted') return entry.isAccepted ? 'mutual' : 'pending'
       if (entry && !['None', 'Requested'].includes(entry.contactStatus)) return 'blocked'
       if ((recent.get(id) ?? 0) > Date.now()) return 'cooldown'
-      const username = entry?.contactUsername || z.object({username:z.string().min(1)}).parse(await read(id)).username
+      const username = entry?.contactUsername || await fetchUsername(id, headers)
       if (!active()) return 'cancelled'
       // Avoid immediately repeating an operation whose response may have been lost.
       recent.set(id, Date.now() + 60000)
