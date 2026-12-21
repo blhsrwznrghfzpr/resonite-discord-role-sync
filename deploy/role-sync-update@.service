@@ -1,0 +1,15 @@
+[Unit]
+Description=Update Resonite Discord role sync for %i
+After=docker.service network-online.target
+Wants=network-online.target
+Requires=docker.service
+
+[Service]
+Type=oneshot
+User=%i
+WorkingDirectory=/home/%i/resonite-discord-role-sync
+ExecStart=/usr/bin/python3 deploy/update.py
+UMask=0077
+TimeoutStartSec=12min
+NoNewPrivileges=true
+PrivateTmp=true

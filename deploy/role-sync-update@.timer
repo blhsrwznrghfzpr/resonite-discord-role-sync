@@ -1,0 +1,10 @@
+[Unit]
+Description=Check the approved Resonite Discord role sync image every minute for %i
+
+[Timer]
+OnBootSec=60s
+OnUnitInactiveSec=60s
+AccuracySec=5s
+
+[Install]
+WantedBy=timers.target

@@ -7,3 +7,5 @@ backups/
 *.sqlite*
 *.log
 dist/
+__pycache__/
+.setup.lock

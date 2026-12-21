@@ -4,7 +4,44 @@
 
 Node.js 24 / TypeScript / @microsoft/signalr / discord.js / SQLite。Discord Gateway と Resonite Cloud に外向きに接続します。公開ポートは不要です。
 
-## OCI でのセットアップ
+## GHCR から本番へリリースする
+
+本番は Linux ARM64 の Docker Compose で動作します。Dots などで変更したコードを GitHub の `main` に反映したら、次の手順でリリースします。
+
+1. [Build ARM64 image](https://github.com/blhsrwznrghfzpr/resonite-discord-role-sync/actions/workflows/build.yml) の対象コミットが成功したことを確認します。PR ではテストのみ、`main` ではテストしたイメージを `ghcr.io/blhsrwznrghfzpr/resonite-discord-role-sync:sha-<コミットSHA>` に登録します。
+2. [Deploy Production](https://github.com/blhsrwznrghfzpr/resonite-discord-role-sync/actions/workflows/deploy.yml) の **Run workflow** で `main` を選択します。CLI なら `gh workflow run deploy.yml --ref main` です。実行開始時のコミットと現在の main が一致していれば、ビルド済みイメージに `production` タグを付けます。
+3. サーバーが約1分ごとにタグを確認し、新しいダイジェストだけを適用します。Actions の成功はタグの更新を示します。本番の反映結果は下記のサーバーログで確認します。
+
+### サーバーの初回設定
+
+対象は `/home/<ユーザー名>/resonite-discord-role-sync` にある稼働中の Bot です。新規環境では先に下記のセットアップを行い、Discord と Resonite の接続を確認してください。Python 3.10 以上、systemd、Docker Compose v2、一般ユーザーでの Docker 操作、公開 GHCR パッケージが必要です。サーバーへ SSH 秘密鍵や GitHub の認証情報を追加する必要はありません。
+
+最初の `production` を登録したあと、確認済みの `deploy/` をサーバーのプロジェクト直下に配置し、Bot の管理ユーザーで実行します。
+
+```sh
+cd ~/resonite-discord-role-sync
+python3 deploy/update.py check
+python3 deploy/update.py
+sudo install -m 644 deploy/role-sync-update@.{service,timer} /etc/systemd/system/
+sudo systemctl daemon-reload
+sudo systemctl enable --now "role-sync-update@$USER.timer"
+```
+
+更新時はイメージをダイジェストで取得し、通信とデータマウントを無効にして非 root 起動を確認します。Bot を停止してから SQLite と旧 Compose を `backups/releases/` に保存し、整合性を検証します。`compose.yaml` の `build: .` はダイジェスト固定の `image:` に置き換わります。`.env`、`compose.override.yaml` と `data/` は維持します。サーバーでの `git pull` による上書きは避け、更新スクリプトや unit の変更時は別途配置してください。
+
+### 稼働確認と復旧
+
+```sh
+sudo journalctl -u "role-sync-update@$USER.service" -n 30 --no-pager
+docker compose ps
+docker compose config --images
+```
+
+起動後90秒以内に Discord、SignalR、セッション延長の成功を確認し、再起動や警告、SQLite の異常があれば旧版へ戻します。失敗したダイジェストの自動再適用は停止します。原因を解消して同じ版を試す場合は `python3 deploy/update.py retry`、直前の成功版に戻す場合は `python3 deploy/update.py rollback` を使います。更新処理の試験は `python3 -m unittest discover -s deploy -v` で実行できます。
+
+旧イメージは復旧用に残してください。切り戻しでは最新の同意情報を維持するため DB を巻き戻しません。互換性のない DB 変更は個別の移行計画が必要です。バックアップには個人情報が含まれるため、アクセス制限と保存期間を管理してください。
+
+## OCI での新規セットアップ（初回のローカルビルド）
 
 1. bot と applications.commands のスコープで専用の Discord アプリを対象サーバーに招待します。サーバー ID の入力は不要です。Bot には「ロールの管理」を付与し、管理者権限は付与しません。Gateway を使うため Interactions Endpoint URL は空欄にします。
 2. 表示用ロールはBot が自動作成します。事前のロール作成や ID の指定は不要です。

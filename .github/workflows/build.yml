@@ -18,6 +18,8 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
+      - name: Test the server updater
+        run: python3 -m unittest discover -s deploy -v
       - name: Build, typecheck and test
         run: |
           image="ghcr.io/${GITHUB_REPOSITORY,,}:sha-$GITHUB_SHA"
