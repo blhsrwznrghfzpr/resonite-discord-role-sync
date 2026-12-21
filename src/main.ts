@@ -10,6 +10,7 @@ import { displayRoles, DisplayRoleError } from './roles.ts'
 import { registrations, registrationHelp, disclosure } from './registration.ts'
 import { guildSelector } from './guild.ts'
 import { commands, registerCommands } from './commands.ts'
+import { statusText } from './status.ts'
 
 const log = pino()
 const cfg = z.object({
@@ -31,6 +32,15 @@ const res = createResoniteClient({
   userId: env.RESONITE_USER_ID, token, log, onChange: () => { dirty = true }
 })
 const unknown = new Map<string, number>()
+// Only log aggregate counts. Individual timestamps stay in memory for /status.
+const metricsTimer = setInterval(() => {
+  const metrics = res.takeMetrics()
+  if (!metrics.watched && !metrics.sent && !metrics.valid) return
+  const now = Date.now()
+  let clear = 0
+  for (const expiry of unknown.values()) if (now >= expiry) clear++
+  log.info({ ...metrics, hold: unknown.size - clear, clear }, 'Presence diagnostics')
+}, 60000).unref()
 const { get, all, enable, disable } = registrations(db, res.requestFriend, previous => {
   if (previous) {
     res.forget(previous.res)
@@ -60,8 +70,10 @@ async function handle(i: ChatInputCommandInteraction) {
   if (action !== 'status') return registrationHelp
   const link = get(id)
   if (!link) return '未登録です。' + registrationHelp + '\n' + disclosure
-  const status = res.getPresence(link.res).mutual === false ? '相互フレンド待ち' : desired(link)
-  return link.res + (link.enabled ? ' 同期有効 / ' + status : ' 同期停止中') + '。\n' + disclosure
+  if (!link.enabled) return link.res + ' 同期停止中。\n' + disclosure
+  const status = res.getPresence(link.res).mutual === false ? '相互フレンド待ち' :
+    statusText(desired(link), res.getDiagnostics(link.res), unknown.get(id))
+  return link.res + ' 同期有効 / ' + status + '\n' + disclosure
 }
 
 bot.on(Events.InteractionCreate, async i => {
@@ -150,6 +162,7 @@ bot.once(Events.ClientReady, client => {
   void tick()
   async function shutdown() {
     clearInterval(timer)
+    clearInterval(metricsTimer)
     await res.stop()
     await client.destroy()
     process.exit(0)

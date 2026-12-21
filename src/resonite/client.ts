@@ -68,7 +68,14 @@ export function createResoniteClient({ userId, token, log, onChange }: ClientOpt
       presence.setFriends(current)
       for (const id of ids) {
         if (epoch !== generation) return
-        if (current.has(id) && presence.isWatched(id)) await hub.send('RequestStatus', id, true)
+        if (!current.has(id) || !presence.isWatched(id)) continue
+        try {
+          await hub.send('RequestStatus', id, true)
+          if (epoch === generation) presence.requested(id, true)
+        } catch (error) {
+          presence.requested(id, false)
+          throw error
+        }
       }
       failures = 0
     } catch {
@@ -96,5 +103,6 @@ export function createResoniteClient({ userId, token, log, onChange }: ClientOpt
     await hub.stop()
   }
 
-  return { refresh, requestFriend, getPresence: presence.getPresence, forget: presence.forget, stop }
+  return { refresh, requestFriend, getPresence: presence.getPresence, forget: presence.forget, stop,
+    getDiagnostics: presence.getDiagnostics, takeMetrics: presence.takeMetrics }
 }
