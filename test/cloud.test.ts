@@ -28,7 +28,7 @@ test('interactive login verifies account and sends TOTP only when supplied', asy
   })
 })
 
-test('reconnect refreshes only enabled mutual friends, drops stale and unrelated updates', async t => {
+test('reconnect polls enabled mutual friends immediately and ignores unrelated updates', async t => {
   let emit!: (status: unknown) => void
   let disconnect!: () => void
   const calls: unknown[][] = []
@@ -67,7 +67,8 @@ test('reconnect refreshes only enabled mutual friends, drops stale and unrelated
   assert.equal(client.getPresence('U-a').state,'offline')
   now += 180001
   await client.refresh(['U-a'])
-  assert.deepEqual(client.getPresence('U-a'),{mutual:true,state:undefined})
+  assert.deepEqual(client.getPresence('U-a'),{mutual:true,state:'offline'})
+  assert.equal(calls.length,2)
   emit({userId:'U-a',onlineStatus:'Online'})
   client.forget('U-a')
   emit({userId:'U-a',onlineStatus:'Online'})
@@ -80,12 +81,75 @@ test('reconnect refreshes only enabled mutual friends, drops stale and unrelated
   await client.refresh(['U-a'])
   emit({userId:'U-a',onlineStatus:'Online'})
   friends = []
-  now += 60000
+  now += 600000
   await client.refresh(['U-a'])
   assert.deepEqual(client.getPresence('U-a'),{mutual:false,state:undefined})
 })
 
-test('silent hub acknowledgements trigger an offline role change, then login replaces it', async t => {
+test('ten-minute sweeps, immediate push updates and no extra requests for existing members', async t => {
+  let now = 0
+  let reads = 0
+  let dirty = false
+  let emit!: (status: unknown) => void
+  const calls: string[] = []
+  const hub = {
+    on(_key: string, fn: typeof emit) { emit = fn },
+    onclose() {}, async start() {}, async stop() {},
+    async invoke(method: string, id: string) {
+      assert.equal(method, 'RequestStatus')
+      calls.push(id)
+      // The hub can deliver the event before the invocation completes.
+      emit({userId:id, onlineStatus:'Online'})
+    }
+  }
+  t.mock.method(Date, 'now', () => now)
+  t.mock.method(HubConnectionBuilder.prototype, 'build', () => hub)
+  t.mock.method(globalThis, 'fetch', async (_url: string, init: RequestInit) => {
+    if (init.method === 'PATCH') return new Response(null, {status:204})
+    reads++
+    return Response.json(['U-a','U-b'].map(id => ({id, contactStatus:'Accepted', isAccepted:true})))
+  })
+  const client = createResoniteClient({...options, onChange() { dirty = true }})
+  t.after(() => client.stop())
+  const ids = ['U-a']
+  await client.refresh(ids)
+  for (now = 2000; now < 600000; now += 2000) {
+    if (now === 300000) ids.push('U-b')
+    await client.refresh(ids)
+    if (now === 200000) {
+      dirty = false
+      emit({userId:'U-a', onlineStatus:'Away'})
+      assert.equal(client.getDiagnostics('U-a').receivedAt, now)
+      assert.equal(dirty, false)
+    }
+    if (now === 240000) {
+      dirty = false
+      emit({userId:'U-a',onlineStatus:'Offline'})
+      assert.ok(dirty)
+    }
+    if (now === 540000) emit({userId:'U-a',onlineStatus:'Busy'})
+    assert.equal(client.getPresence('U-a').state, now >= 240000 && now < 540000 ? 'offline' : 'online')
+    if (now < 300000) {
+      assert.equal(reads, 1)
+      assert.equal(calls.length, 1)
+    }
+  }
+  assert.equal(reads, 2)
+  assert.deepEqual(calls, ['U-a','U-b'])
+  await client.refresh(ids)
+  assert.equal(reads, 3)
+  assert.deepEqual(calls, ['U-a','U-b','U-a','U-b'])
+  now += 599999
+  await client.refresh(ids)
+  assert.equal(client.getPresence('U-a').state, 'online')
+  assert.equal(reads, 3)
+  now++
+  await client.refresh(ids)
+  assert.equal(reads, 4)
+  assert.deepEqual(calls, ['U-a','U-b','U-a','U-b','U-a','U-b'])
+})
+
+test('a silent successful poll triggers an offline role change, then login replaces it', async t => {
   let now = 0
   let dirty = false
   let emit!: (status: unknown) => void
@@ -103,8 +167,6 @@ test('silent hub acknowledgements trigger an offline role change, then login rep
   const client = createResoniteClient({...options, onChange() { dirty = true }})
   t.after(() => client.stop())
   const goal = () => target(link, client.getPresence(link.res), false)
-  await client.refresh([link.res])
-  now += 60000
   await client.refresh([link.res])
   assert.equal(goal(), 'hold')
   dirty = false
