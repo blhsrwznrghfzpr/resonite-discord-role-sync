@@ -2,9 +2,11 @@ import { ApplicationCommandType, PermissionFlagsBits, SlashCommandBuilder, type 
 
 export const commands = [
   new SlashCommandBuilder().setName('enable')
-    .setDescription('状態公開・監査ログ・フレンド申請または承認に同意して同期を開始')
+    .setDescription('サーバー内でのResonite名と状態の公開・監査ログ・フレンド申請または承認に同意して同期を開始')
     .addStringOption(o => o.setName('username').setDescription('自分のResoniteユーザー名（完全一致、idとは併用不可）'))
     .addStringOption(o => o.setName('id').setDescription('自分のResoniteユーザーID（U-から始まるID、usernameとは併用不可）')),
+  new SlashCommandBuilder().setName('online').setDescription('同期中のResoniteユーザーのオンライン状態を一覧表示')
+    .addIntegerOption(o => o.setName('page').setDescription('ページ番号（省略時は1）').setMinValue(1)),
   new SlashCommandBuilder().setName('status').setDescription('自分の同期状態を確認'),
   new SlashCommandBuilder().setName('disable').setDescription('同期を停止してロールを外す'),
   new SlashCommandBuilder().setName('debug').setDescription('管理者用：同期の診断情報を確認')

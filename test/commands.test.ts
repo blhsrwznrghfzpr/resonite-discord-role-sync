@@ -6,11 +6,11 @@ import { canDebug, actionReply, debugAccount, displayName, statusReply } from '.
 
 test('only administrators can register access to diagnostics and pass the runtime check', () => {
   const definitions = commands.map(c => c.toJSON())
-  assert.deepEqual(definitions.map(c => c.name).sort(), ['debug','disable','enable','status'])
+  assert.deepEqual(definitions.map(c => c.name).sort(), ['debug','disable','enable','online','status'])
   for (const c of definitions) {
     assert.equal(c.type, ApplicationCommandType.ChatInput)
     assert.deepEqual(c.options?.map(o => o.name) ?? [],
-      c.name === 'enable' ? ['username','id'] : c.name === 'debug' ? ['member'] : [])
+      c.name === 'enable' ? ['username','id'] : c.name === 'debug' ? ['member'] : c.name === 'online' ? ['page'] : [])
     if (c.name === 'debug') assert.equal(c.default_member_permissions, String(PermissionFlagsBits.Administrator))
     else assert.ok(c.default_member_permissions == null)
   }

@@ -23,6 +23,7 @@ export function createResoniteClient({ userId, token, log, onChange }: ClientOpt
     headers, skipNegotiation: true, transport: HttpTransportType.WebSockets
   }).configureLogging(LogLevel.None).build()
   const request = friendRequests(userId, headers, payload => hub.invoke('UpdateContact', payload))
+  const names = new Map<string, string>()
   const presence = trackPresence(onChange)
   const renew = sessionKeeper(userId, token, log)
   void renew()
@@ -39,6 +40,7 @@ export function createResoniteClient({ userId, token, log, onChange }: ClientOpt
   function disconnect() {
     generation++
     connected = false
+    names.clear()
     presence.setFriends(undefined)
   }
   hub.onclose(() => {
@@ -50,6 +52,8 @@ export function createResoniteClient({ userId, token, log, onChange }: ClientOpt
 
   async function refresh(ids: readonly string[]) {
     if (closed) return
+    const enabled = new Set(ids)
+    for (const id of names.keys()) if (!enabled.has(id)) names.delete(id)
     if (presence.watch(ids)) nextRefresh = 0
     if (pending || Date.now() < nextStart || (connected && Date.now() < nextRefresh)) return
     pending = true
@@ -64,8 +68,15 @@ export function createResoniteClient({ userId, token, log, onChange }: ClientOpt
         failures = nextStart = 0
         log.info('SignalR connected')
       }
-      const current = mutualFriends(await fetchContacts(userId, headers, log))
+      const contacts = await fetchContacts(userId, headers, log)
+      const current = mutualFriends(contacts)
       if (generation !== epoch) return
+      names.clear()
+      for (const c of contacts) {
+        if (current.has(c.id) && presence.isWatched(c.id) && c.contactUsername?.trim()) {
+          names.set(c.id, c.contactUsername.trim())
+        }
+      }
       presence.setFriends(current)
       for (const id of ids) {
         if (epoch !== generation) return
@@ -104,6 +115,8 @@ export function createResoniteClient({ userId, token, log, onChange }: ClientOpt
     await hub.stop()
   }
 
-  return { refresh, requestFriend, getUsername: (id: string) => fetchUsername(id, headers, 3000), getPresence: presence.getPresence, forget: presence.forget, stop,
+  return { refresh, requestFriend, getUsername: (id: string) => fetchUsername(id, headers, 3000), getPresence: presence.getPresence, stop,
+    contactName: (id: string) => names.get(id),
+    forget(id: string) { names.delete(id); presence.forget(id) },
     getDiagnostics: presence.getDiagnostics, takeMetrics: presence.takeMetrics }
 }

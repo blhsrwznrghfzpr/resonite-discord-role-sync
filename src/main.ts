@@ -1,3 +1,4 @@
+import { onlineReply } from './online.ts'
 import { readFileSync } from 'node:fs'
 import { DatabaseSync } from 'node:sqlite'
 import { Client, Events, GatewayIntentBits, MessageFlags,
@@ -32,6 +33,7 @@ const token = env.RESONITE_SESSION_TOKEN ?? readFileSync('data/token','utf8').tr
 const res = createResoniteClient({
   userId: env.RESONITE_USER_ID, token, log, onChange: () => { dirty = true }
 })
+const memberChecks = new Map<string, number>()
 const syncedAt = new Map<string, number>()
 const unknown = new Map<string, number>()
 // Only log aggregate counts. Individual timestamps stay in memory for /debug.
@@ -48,6 +50,7 @@ const { get, all, enable, disable } = registrations(db, res.requestFriend, previ
     res.forget(previous.res)
     unknown.delete(previous.discord)
     syncedAt.delete(previous.discord)
+    memberChecks.delete(previous.discord)
   }
   dirty = true
 })
@@ -68,6 +71,9 @@ function desired(link: Link) {
 async function handle(i: ChatInputCommandInteraction) {
   const action = i.commandName
   const id = i.user.id
+  if (action === 'online') {
+    return onlineReply(i.options.getInteger('page') ?? 1, all, res, memberChecks)
+  }
   if (action === 'enable') {
     const result = await enable(id, i.options.getString('id'), i.options.getString('username'))
     return actionReply(result, res.getUsername, env.RESONITE_USER_ID)
@@ -128,8 +134,10 @@ async function reconcile(guild: Guild) {
     members: for (const link of all()) {
       try {
         const goal = desired(link)
-        if (goal === 'hold') continue
+        if (goal === 'hold' && !res.getPresence(link.res).mutual) continue
         const member = await guild.members.fetch({user: link.discord, force: true})
+        if (link.enabled && get(link.discord)?.res === link.res) memberChecks.set(link.discord, Date.now())
+        if (goal === 'hold') continue
         const plan = changes(goal, new Set(member.roles.cache.keys()), online, offline)
         for (const step of plan) {
           const latest = get(link.discord)
@@ -141,7 +149,10 @@ async function reconcile(guild: Guild) {
         if ((goal === 'online' || goal === 'offline') && current?.res === link.res && desired(current) === goal) {
           syncedAt.set(link.discord, Date.now())
         }
-      } catch { log.warn('Member sync failed; will retry') }
+      } catch (error) {
+        if (error instanceof Error && 'code' in error && error.code === 10007) memberChecks.delete(link.discord)
+        log.warn('Member sync failed; will retry')
+      }
     }
   } catch (error) {
     if (error instanceof DisplayRoleError) log.error(error.message)
