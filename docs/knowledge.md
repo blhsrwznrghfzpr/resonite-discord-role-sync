@@ -40,6 +40,10 @@ Bot は [SignalR](https://wiki.resonite.com/API#SignalR) で `ReceiveStatusUpdat
 
 ### ロールが変わらない
 
+管理者は `/debug-list` で登録者ごとの判定、最後の状態要求・有効な通知・最終同期の時刻を確認できます。`clear`、`hold`、相互フレンド未成立の順に優先して10人ずつ表示します。「更新」は Bot が保持する情報を読み直すだけで、Resonite に追加の照会を送りません。表示は Bot の判定で、Discord の現在のロールを直接取得した結果ではありません。
+
+同期停止中は Discord の登録先のみ、直近3分以内に Discord の在籍を確認できなかった場合は Resonite の名前と U-ID を伏せて表示します。
+
 管理者は `/debug member:@対象者` で登録先、相互フレンド関係、最後の状態要求と有効な通知の時刻、推定や解除の理由を確認できます。対象者を省略すると自分の診断が表示されます。時刻は Discord の端末のタイムゾーンで表示されます。
 
 `/status` の「最終同期」は、Bot 起動後に判定と Discord ロールの一致を最後に確認した時刻です。ロールを変更せずに一致を確認した場合も更新されます。通知を受け取った時刻とは異なります。
@@ -85,7 +89,7 @@ python3 -m unittest discover -s deploy -v
 
 | 処理 | 実装 |
 | --- | --- |
-| コマンド、Discord への反映 | [main.ts](../src/main.ts)、[commands.ts](../src/commands.ts)、[list.ts](../src/list.ts) |
+| コマンド、Discord への反映 | [main.ts](../src/main.ts)、[commands.ts](../src/commands.ts)、[list.ts](../src/list.ts)、[debug-list.ts](../src/debug-list.ts) |
 | 登録と同意、同期先、ロール | [registration.ts](../src/registration.ts)、[guild.ts](../src/guild.ts)、[policy.ts](../src/policy.ts)、[roles.ts](../src/roles.ts) |
 | ログインとセッション管理 | [login.ts](../src/login.ts)、[session.ts](../src/resonite/session.ts) |
 | 通知、定期照会、状態判定 | [client.ts](../src/resonite/client.ts)、[presence.ts](../src/resonite/presence.ts)、[status.ts](../src/status.ts) |

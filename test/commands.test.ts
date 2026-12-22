@@ -6,12 +6,18 @@ import { canDebug, actionReply, debugAccount, displayName, statusReply } from '.
 
 test('only administrators can register access to diagnostics and pass the runtime check', () => {
   const definitions = commands.map(c => c.toJSON())
-  assert.deepEqual(definitions.map(c => c.name).sort(), ['debug','disable','enable','list','status'])
+  assert.deepEqual(definitions.map(c => c.name).sort(), ['debug','debug-list','disable','enable','list','status'])
   for (const c of definitions) {
     assert.equal(c.type, ApplicationCommandType.ChatInput)
+    const isList = c.name === 'list' || c.name === 'debug-list'
     assert.deepEqual(c.options?.map(o => o.name) ?? [],
-      c.name === 'enable' ? ['username','id'] : c.name === 'debug' ? ['member'] : c.name === 'list' ? ['page'] : [])
-    if (c.name === 'debug') assert.equal(c.default_member_permissions, String(PermissionFlagsBits.Administrator))
+      c.name === 'enable' ? ['username','id'] : c.name === 'debug' ? ['member'] : isList ? ['page'] : [])
+    if (isList) {
+      const page = c.options![0]
+      assert.ok('min_value' in page && page.min_value === 1)
+      assert.ok(!page.required)
+    }
+    if (c.name === 'debug' || c.name === 'debug-list') assert.equal(c.default_member_permissions, String(PermissionFlagsBits.Administrator))
     else assert.ok(c.default_member_permissions == null)
   }
   assert.equal(canDebug(null),false)

@@ -11,7 +11,10 @@ export const commands = [
   new SlashCommandBuilder().setName('disable').setDescription('同期を停止してロールを外す'),
   new SlashCommandBuilder().setName('debug').setDescription('管理者用：同期の診断情報を確認')
     .setDefaultMemberPermissions(PermissionFlagsBits.Administrator)
-    .addUserOption(o => o.setName('member').setDescription('調べるメンバー（省略時は自分）'))
+    .addUserOption(o => o.setName('member').setDescription('調べるメンバー（省略時は自分）')),
+  new SlashCommandBuilder().setName('debug-list').setDescription('管理者用：登録者ごとの同期判定と状態要求・通知受信・最終同期の時刻を一覧表示')
+    .setDefaultMemberPermissions(PermissionFlagsBits.Administrator)
+    .addIntegerOption(o => o.setName('page').setDescription('ページ番号（省略時は1）').setMinValue(1))
 ]
 
 export async function registerCommands(manager: GuildApplicationCommandManager) {

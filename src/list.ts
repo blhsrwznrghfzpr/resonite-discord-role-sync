@@ -3,25 +3,43 @@ import type { Link } from './policy.ts'
 import type { ResoniteClient } from './resonite/index.ts'
 import { displayName, notice } from './replies.ts'
 
+export type ListKind = 'list' | 'debug-list'
 const size = 10
 const labels = { online:'🟢 オンライン', offline:'⚫ オフライン', unknown:'🟡 未確認' }
 const order = { online:0, offline:1, unknown:2 }
 
-export function listDestination(customId: string, owner: string) {
-  const match = /^list:(\d+):(prev|next):([1-9]\d*)$/.exec(customId)
-  if (!match || match[1] !== owner) return
-  const page = Number(match[3])
+export function recentlyChecked(checked: number | undefined, now: number) {
+  return checked !== undefined && now - checked <= 180000
+}
+
+export function listDestination(customId: string, owner: string, kind: ListKind = 'list') {
+  const match = /^(list|debug-list):(\d+):(prev|next|refresh):([1-9]\d*)$/.exec(customId)
+  if (!match || match[1] !== kind || match[2] !== owner) return
+  if (kind === 'list' && match[3] === 'refresh') return
+  const page = Number(match[4])
   if (Number.isSafeInteger(page)) return page
 }
 
-function reply(embed: EmbedBuilder, owner: string, page = 1, pages = 1) {
+export function pageReply(embed: EmbedBuilder, owner: string, page = 1, pages = 1, kind: ListKind = 'list') {
+  const prefix = kind + ':' + owner + ':'
   const row = new ActionRowBuilder<ButtonBuilder>().addComponents(
     new ButtonBuilder().setLabel('前へ').setStyle(ButtonStyle.Secondary)
-      .setCustomId('list:' + owner + ':prev:' + Math.max(1, page - 1)).setDisabled(page <= 1),
+      .setCustomId(prefix + 'prev:' + Math.max(1, page - 1)).setDisabled(page <= 1)
+  )
+  if (kind === 'debug-list') row.addComponents(
+    new ButtonBuilder().setLabel('更新').setStyle(ButtonStyle.Secondary).setCustomId(prefix + 'refresh:' + page)
+  )
+  row.addComponents(
     new ButtonBuilder().setLabel('次へ').setStyle(ButtonStyle.Primary)
-      .setCustomId('list:' + owner + ':next:' + Math.min(pages, page + 1)).setDisabled(page >= pages)
+      .setCustomId(prefix + 'next:' + Math.min(pages, page + 1)).setDisabled(page >= pages)
   )
   return { embeds:[embed], components:[row], allowedMentions:{parse: []} }
+}
+
+export function listPage<T>(users: T[], page: number) {
+  const pages = Math.max(1, Math.ceil(users.length / size))
+  const current = Math.min(pages, Math.max(1, page))
+  return { pages, current, visible: users.slice((current - 1) * size, current * size) }
 }
 
 export async function listReply(owner: string, page: number, all: () => Link[],
@@ -35,7 +53,7 @@ export async function listReply(owner: string, page: number, all: () => Link[],
       const { mutual, state } = client.getPresence(link.res)
       if (mutual === false) continue
       const checked = memberChecks.get(link.discord)
-      if (!mutual || checked === undefined || Date.now() - checked > 180000) {
+      if (!mutual || !recentlyChecked(checked, Date.now())) {
         waiting = true
         continue
       }
@@ -49,13 +67,8 @@ export async function listReply(owner: string, page: number, all: () => Link[],
   // Resolve only the requested page. A second pass handles membership changes
   // during a lookup without rendering names from the previous snapshot.
   const resolved = new Map<string,string>()
-  const slice = (users: ReturnType<typeof roster>['users']) => {
-    const pages = Math.max(1, Math.ceil(users.length / size))
-    const current = Math.min(pages, Math.max(1, page))
-    return { pages, current, visible: users.slice((current - 1) * size, current * size) }
-  }
   for (let attempt = 0; attempt < 2; attempt++) {
-    const { visible } = slice(roster().users)
+    const { visible } = listPage(roster().users, page)
     const missing = visible.filter(u => !u.name && !resolved.has(u.id))
     if (!missing.length) break
     await Promise.all(missing.map(async u => {
@@ -64,8 +77,8 @@ export async function listReply(owner: string, page: number, all: () => Link[],
     }))
   }
   const { users, waiting } = roster()
-  if (!users.length) return reply(notice(waiting ? 'メンバーを確認中です。少し待ってからお試しください。' : '同期中のメンバーはいません。'), owner)
-  const { pages, current, visible } = slice(users)
+  if (!users.length) return pageReply(notice(waiting ? 'メンバーを確認中です。少し待ってからお試しください。' : '同期中のメンバーはいません。'), owner)
+  const { pages, current, visible } = listPage(users, page)
   const names = await Promise.all(visible.map(u =>
     displayName(u.id, client.getUsername, u.name ?? resolved.get(u.id) ?? '')))
   const summary = Object.keys(labels).map(key => {
@@ -78,5 +91,5 @@ export async function listReply(owner: string, page: number, all: () => Link[],
   const embed = new EmbedBuilder().setColor(0x5268dc)
     .setDescription(summary.join('　') + '\n\n' + lines.join('\n'))
     .setFooter({ text:footer.join('  ·  ') })
-  return reply(embed, owner, current, pages)
+  return pageReply(embed, owner, current, pages)
 }
