@@ -2,8 +2,7 @@ import type { DatabaseSync } from 'node:sqlite'
 import type { Link } from './policy.ts'
 import { resolveUsername, uid, type RequestFriend } from './resonite/index.ts'
 
-export const registrationHelp = '自分の Resonite ユーザー名で /enable username:名前 または /enable id:U-... のどちらか一方を指定してください。'
-export const disclosure = '有効化すると状態がサーバー内で公開され、変更は監査ログに残る場合があります。'
+export const registrationHelp = 'ユーザー名かIDを1つ指定してください。'
 
 export function registrations(db: DatabaseSync, request: RequestFriend,
   changed: (previous?: Link) => void) {
@@ -19,7 +18,7 @@ export function registrations(db: DatabaseSync, request: RequestFriend,
 
   async function enable(id: string, input: string | null, username: string | null = null) {
     if ((input === null) === (username === null)) return registrationHelp
-    const busy = '有効化を処理中です。少し待ってからお試しください。'
+    const busy = '処理中です。少しお待ちください。'
     if (pending.has(id)) return busy
     const attempt = Symbol()
     pending.set(id, attempt)
@@ -31,30 +30,28 @@ export function registrations(db: DatabaseSync, request: RequestFriend,
         try {
           value = await resolveUsername(username.trim())
         } catch {
-          return 'Resonite でユーザー名を確認できません。後ほど再試行するか U-ID を指定してください。'
+          return '名前を確認できません。後でお試しください。'
         }
         if (!active()) return '有効化を取り消しました。'
-        if (!value) return '一致するユーザーが見つかりません。大文字・小文字を含めて名前を確認するか U-ID を指定してください。'
+        if (!value) return '名前が見つかりません。大文字・小文字をご確認ください。'
       }
       if (!value || !uid.safeParse(value).success) return registrationHelp
       if (reserved.has(value)) return busy
       const previous = get(id)
       if (previous?.enabled && previous.res !== value) {
-        return '別の U-ID で同期中です。変更するには /disable で停止してください。'
+        return '別のアカウントで同期中です。先に /disable を実行してください。'
       }
-      if (taken.get(value, id)) return 'その U-ID はすでに登録されています。'
+      if (taken.get(value, id)) return 'このアカウントは登録済みです。'
       reserved.add(value)
       reservation = value
       const result = await request(value, active)
       if (!active() || result === 'cancelled') return '有効化を取り消しました。'
-      if (result === 'blocked') return '申請できない関係です。U-ID とフレンド設定を確認してください。'
+      if (result === 'blocked') return '申請できません。フレンド設定をご確認ください。'
       if (result === 'busy' || result === 'cooldown') return '申請を確認中です。1分後に再度お試しください。'
-      if (result === 'unknown') return '申請結果を確認できません。同期設定は変更していません。1分後に再度 /enable を実行してください。'
+      if (result === 'unknown') return '申請結果が不明です。1分後に /enable をお試しください。'
       save.run(id, value)
       if (!previous?.enabled) changed(previous)
-      if (result === 'pending') return '登録しました。申請済みです。Resonite で承認すると同期が始まります。'
-      if (result === 'sent') return '登録してフレンド申請を送りました。Resonite で承認すると同期が始まります。'
-      return value + ' の同期を有効化しました。相互フレンド確認後に反映します。'
+      return { res: value, username: username?.trim(), outcome: result }
     } finally {
       if (active()) pending.delete(id)
       if (reservation) reserved.delete(reservation)
@@ -67,7 +64,7 @@ export function registrations(db: DatabaseSync, request: RequestFriend,
     if (!link) return cancelled ? '有効化を取り消しました。' : '未登録です。'
     db.prepare('UPDATE links SET enabled=0 WHERE discord=?').run(id)
     changed(link)
-    return '同期を停止しました。表示ロールの解除は次の同期処理で行います。'
+    return { res: link.res, outcome: 'disabled' as const }
   }
   return { get, all, enable, disable }
 }

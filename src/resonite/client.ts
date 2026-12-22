@@ -1,3 +1,4 @@
+import { fetchUsername } from './users.ts'
 import { HubConnectionBuilder, HttpTransportType, LogLevel } from '@microsoft/signalr'
 import { api, authorization } from './api.ts'
 import { fetchContacts, friendRequests, mutualFriends } from './contacts.ts'
@@ -103,6 +104,6 @@ export function createResoniteClient({ userId, token, log, onChange }: ClientOpt
     await hub.stop()
   }
 
-  return { refresh, requestFriend, getPresence: presence.getPresence, forget: presence.forget, stop,
+  return { refresh, requestFriend, getUsername: (id: string) => fetchUsername(id, headers, 3000), getPresence: presence.getPresence, forget: presence.forget, stop,
     getDiagnostics: presence.getDiagnostics, takeMetrics: presence.takeMetrics }
 }

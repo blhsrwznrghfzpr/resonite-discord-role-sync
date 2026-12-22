@@ -131,7 +131,7 @@ test('disable during lookup cancels the original attempt even after another enab
   links.disable('a')
   const second = links.enable('a', null, 'Alice')
   release()
-  assert.match(await first, /取り消し/)
+  assert.match(String(await first), /取り消し/)
   await second
   assert.deepEqual(sent, ['U-123'])
 })
