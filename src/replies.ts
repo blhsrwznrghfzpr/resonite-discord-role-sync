@@ -11,39 +11,58 @@ export function canDebug(permissions: Readonly<PermissionsBitField> | null) {
 }
 
 export function notice(message: string, color = amber) {
-  return new EmbedBuilder().setTitle('Resonite ロール同期').setColor(color).setDescription(message)
+  return new EmbedBuilder().setColor(color).setDescription(message)
 }
 
-export async function displayName(id: string, lookup: (id: string) => Promise<string>, known?: string) {
+export async function displayName(id: string, lookup: (id: string) => Promise<string>, known?: string, fallback = '名前を取得できません') {
   try {
     const name = (known ?? await lookup(id)).trim()
     if (name && name !== id) return escapeMarkdown(name.slice(0,128)).replaceAll('<', '＜')
   } catch { /* A failed name lookup must not expose IDs or undo an operation. */ }
-  return '名前を取得できません'
+  return fallback
 }
 
-type Result = string | { res: string, message: string, username?: string }
-export async function actionReply(result: Result, lookup: (id: string) => Promise<string>) {
+type Result = string | {
+  res: string
+  outcome: 'sent' | 'pending' | 'accepted' | 'mutual' | 'disabled'
+  username?: string
+}
+
+export async function actionReply(result: Result, lookup: (id: string) => Promise<string>, botId: string) {
   if (typeof result === 'string') return notice(result)
-  const name = await displayName(result.res, lookup, result.username)
-  return notice(result.message, blue).addFields({name:'ユーザー名', value:name})
+  const needsApproval = result.outcome === 'pending' || result.outcome === 'sent'
+  const [name, sender] = await Promise.all([
+    displayName(result.res, lookup, result.username),
+    needsApproval ? displayName(botId, lookup, undefined, '') : undefined
+  ])
+  let message = result.outcome === 'disabled' ? '同期を停止しました。' : '同期を有効にしました。'
+  if (needsApproval) {
+    message = sender ? 'Resonite で **' + sender + '** からのフレンド申請を承認してください。'
+      : '申請元の名前を取得できません。後で /enable をお試しください。'
+  }
+  return notice(message, blue).addFields({name:'Resoniteユーザー', value:name})
+}
+
+export function debugAccount(name: string, id: string) {
+  return [
+    {name:'Resoniteユーザー', value:name, inline:true},
+    {name:'ResoniteユーザーID', value:'`' + id + '`', inline:true}
+  ]
 }
 
 export function statusReply(name: string, enabled: boolean, presence: Presence, syncedAt?: number) {
-  if (!enabled) return notice('同期停止中', gray).addFields({name:'ユーザー名', value:name})
-    .setFooter({text:'/enable で再開できます'})
+  if (!enabled) return new EmbedBuilder().setColor(gray)
+    .addFields({name:'Resoniteユーザー', value:name}).setFooter({text:'/enable で再開できます'})
   const { mutual, state } = presence
   const online = mutual && state === 'online'
   const offline = mutual && state === 'offline'
   const status = online ? '🟢 オンライン' : offline ? '⚫ オフライン' :
-    mutual === false ? '承認待ち' : '確認中'
-  return new EmbedBuilder().setTitle('Resonite ロール同期')
+    mutual === false ? '未取得' : '確認中'
+  return new EmbedBuilder()
     .setColor(online ? green : offline ? gray : amber)
     .addFields(
-      {name:'ユーザー名', value:name},
+      {name:'Resoniteユーザー', value:name},
       {name:'ステータス', value:status, inline:true},
-      {name:'ロール同期', value:'有効', inline:true},
-      {name:'フレンド', value:mutual === undefined ? '確認中' : mutual ? '承認済み' : '未成立', inline:true},
-      {name:'最終同期', value:syncedAt === undefined ? '未確認' : '<t:' + Math.floor(syncedAt / 1000) + ':R>'}
-    ).setFooter({ text:'/disable で停止できます' })
+      {name:'最終同期', inline:true, value:syncedAt === undefined ? '未確認' : '<t:' + Math.floor(syncedAt / 1000) + ':R>'}
+    )
 }

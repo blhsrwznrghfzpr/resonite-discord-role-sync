@@ -51,8 +51,7 @@ export function registrations(db: DatabaseSync, request: RequestFriend,
       if (result === 'unknown') return '申請結果が不明です。1分後に /enable をお試しください。'
       save.run(id, value)
       if (!previous?.enabled) changed(previous)
-      return { res: value, username: username?.trim(), message:
-        result === 'pending' || result === 'sent' ? 'Resonite でフレンド申請を承認してください。' : '同期を有効にしました。' }
+      return { res: value, username: username?.trim(), outcome: result }
     } finally {
       if (active()) pending.delete(id)
       if (reservation) reserved.delete(reservation)
@@ -65,7 +64,7 @@ export function registrations(db: DatabaseSync, request: RequestFriend,
     if (!link) return cancelled ? '有効化を取り消しました。' : '未登録です。'
     db.prepare('UPDATE links SET enabled=0 WHERE discord=?').run(id)
     changed(link)
-    return { res: link.res, message: '同期を停止しました。' }
+    return { res: link.res, outcome: 'disabled' as const }
   }
   return { get, all, enable, disable }
 }

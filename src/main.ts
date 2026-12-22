@@ -7,7 +7,7 @@ import { z } from 'zod'
 import { changes, target, type Link } from './policy.ts'
 import { createResoniteClient, uid } from './resonite/index.ts'
 import { displayRoles, DisplayRoleError } from './roles.ts'
-import { canDebug, notice, displayName, actionReply, statusReply } from './replies.ts'
+import { canDebug, debugAccount, notice, displayName, actionReply, statusReply } from './replies.ts'
 import { registrations } from './registration.ts'
 import { guildSelector } from './guild.ts'
 import { commands, registerCommands } from './commands.ts'
@@ -70,9 +70,9 @@ async function handle(i: ChatInputCommandInteraction) {
   const id = i.user.id
   if (action === 'enable') {
     const result = await enable(id, i.options.getString('id'), i.options.getString('username'))
-    return actionReply(result, res.getUsername)
+    return actionReply(result, res.getUsername, env.RESONITE_USER_ID)
   }
-  if (action === 'disable') return actionReply(disable(id), res.getUsername)
+  if (action === 'disable') return actionReply(disable(id), res.getUsername, env.RESONITE_USER_ID)
   if (action === 'debug') {
     if (!canDebug(i.memberPermissions)) return notice('管理者のみ利用できます。')
     const member = i.options.getUser('member') ?? i.user
@@ -80,7 +80,7 @@ async function handle(i: ChatInputCommandInteraction) {
     const debug = notice('未登録です。', 0x5268dc).setTitle('Resonite 同期診断')
       .addFields({ name:'Discord', value:member.username })
     if (!link) return debug
-    debug.addFields({ name:'Resonite', value:link.res })
+    debug.addFields(debugAccount(await displayName(link.res, res.getUsername), link.res))
     if (!link.enabled) return debug.setDescription('同期停止中')
     if (res.getPresence(link.res).mutual === false) return debug.setDescription('相互フレンド未成立')
     return debug.setDescription(statusText(desired(link), res.getDiagnostics(link.res), unknown.get(member.id)))
