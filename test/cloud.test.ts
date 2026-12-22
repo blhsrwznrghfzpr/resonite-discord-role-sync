@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import { HubConnectionBuilder } from '@microsoft/signalr'
 import { pino } from 'pino'
 import { createResoniteClient, createSession } from '../src/resonite/index.ts'
+import { changes, target } from '../src/policy.ts'
 
 const options = { userId: 'U-test', token: 'fake', log: pino({ enabled: false }), onChange() {} }
 
@@ -35,7 +36,7 @@ test('reconnect refreshes only enabled mutual friends, drops stale and unrelated
     on(_key: string, fn: typeof emit) { emit = fn },
     onclose(fn: typeof disconnect) { disconnect = fn },
     async start() {}, async stop() {},
-    async send(...args: unknown[]) { calls.push(args) }
+    async invoke(...args: unknown[]) { calls.push(args) }
   }
   t.mock.method(HubConnectionBuilder.prototype, 'build', () => hub)
   let now = 100000
@@ -84,6 +85,60 @@ test('reconnect refreshes only enabled mutual friends, drops stale and unrelated
   assert.deepEqual(client.getPresence('U-a'),{mutual:false,state:undefined})
 })
 
+test('silent hub acknowledgements trigger an offline role change, then login replaces it', async t => {
+  let now = 0
+  let dirty = false
+  let emit!: (status: unknown) => void
+  const link = {discord:'1', res:'U-a', enabled:1}
+  const hub = {
+    on(_key: string, fn: typeof emit) { emit = fn },
+    onclose() {}, async start() {}, async stop() {},
+    async invoke() { return null }
+  }
+  t.mock.method(Date, 'now', () => now)
+  t.mock.method(HubConnectionBuilder.prototype, 'build', () => hub)
+  t.mock.method(globalThis,'fetch', async (_url: string, init: RequestInit) =>
+    init.method === 'PATCH' ? new Response(null, {status:204}) :
+      Response.json([{id:link.res,contactStatus:'Accepted',isAccepted:true}]))
+  const client = createResoniteClient({...options, onChange() { dirty = true }})
+  t.after(() => client.stop())
+  const goal = () => target(link, client.getPresence(link.res), false)
+  await client.refresh([link.res])
+  now += 60000
+  await client.refresh([link.res])
+  assert.equal(goal(), 'hold')
+  dirty = false
+  now += 16000
+  await client.refresh([link.res])
+  assert.ok(dirty)
+  assert.deepEqual(changes(goal(), new Set(), 'on', 'off'), [{id:'off',add:true}])
+  emit({userId:link.res,onlineStatus:'Online'})
+  assert.deepEqual(changes(goal(), new Set(['off']), 'on', 'off'), [{id:'off',add:false},{id:'on',add:true}])
+})
+
+test('a missing hub acknowledgement times out and cannot turn a failed poll into offline', async t => {
+  t.mock.timers.enable({apis:['Date','setTimeout'], now:100000})
+  let signalStart!: () => void
+  const started = new Promise<void>(resolve => { signalStart = resolve })
+  const hub = {
+    on() {}, onclose() {}, async start() {}, async stop() {},
+    invoke() { signalStart(); return new Promise(() => {}) }
+  }
+  t.mock.method(HubConnectionBuilder.prototype, 'build', () => hub)
+  t.mock.method(globalThis,'fetch', async (_url: string, init: RequestInit) =>
+    init.method === 'PATCH' ? new Response(null, {status:204}) :
+      Response.json([{id:'U-a',contactStatus:'Accepted',isAccepted:true}]))
+  const client = createResoniteClient(options)
+  t.after(() => client.stop())
+  const poll = client.refresh(['U-a'])
+  await started
+  t.mock.timers.tick(15000)
+  await poll
+  assert.equal(client.getDiagnostics('U-a').requestedAt, undefined)
+  assert.equal(client.getDiagnostics('U-a').reason, 'disconnected')
+  assert.equal(client.takeMetrics().sendFailed, 1)
+})
+
 test('friend request checks consent and refreshes contacts on the next tick', async t => {
   const updates: unknown[][] = []
   let reads = 0
@@ -123,7 +178,7 @@ test('stop cancels renewal and discards a late contacts response', async t => {
   const calls: string[] = []
   const hub = {
     on() {}, onclose() {}, async start() {}, async stop() { calls.push('stop') },
-    async send() { calls.push('send') }
+    async invoke() { calls.push('invoke') }
   }
   t.mock.method(HubConnectionBuilder.prototype, 'build', () => hub)
   t.mock.method(globalThis, 'fetch', async (_url: string, init: RequestInit) => {

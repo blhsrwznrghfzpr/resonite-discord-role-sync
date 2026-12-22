@@ -81,13 +81,20 @@ export function createResoniteClient({ userId, token, log, onChange }: ClientOpt
       for (const id of ids) {
         if (epoch !== generation) return
         if (!current.has(id) || !presence.isWatched(id)) continue
+        let timer: ReturnType<typeof setTimeout> | undefined
         try {
-          await hub.send('RequestStatus', id, true)
+          const result = await Promise.race([
+            hub.invoke('RequestStatus', id, true),
+            new Promise<never>((_, reject) => {
+              timer = setTimeout(() => reject(Error('Status request timed out')), 15000)
+            })
+          ])
+          if (result === false) throw Error('Status request rejected')
           if (epoch === generation) presence.requested(id, true)
         } catch (error) {
           presence.requested(id, false)
           throw error
-        }
+        } finally { clearTimeout(timer) }
       }
       failures = 0
     } catch {
