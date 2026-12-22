@@ -1,4 +1,4 @@
-import { onlineReply } from './online.ts'
+import { listReply } from './list.ts'
 import { readFileSync } from 'node:fs'
 import { DatabaseSync } from 'node:sqlite'
 import { Client, Events, GatewayIntentBits, MessageFlags,
@@ -71,8 +71,8 @@ function desired(link: Link) {
 async function handle(i: ChatInputCommandInteraction) {
   const action = i.commandName
   const id = i.user.id
-  if (action === 'online') {
-    return onlineReply(i.options.getInteger('page') ?? 1, all, res, memberChecks)
+  if (action === 'list') {
+    return listReply(i.options.getInteger('page') ?? 1, all, res, memberChecks)
   }
   if (action === 'enable') {
     const result = await enable(id, i.options.getString('id'), i.options.getString('username'))

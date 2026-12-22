@@ -1,4 +1,4 @@
-import { EmbedBuilder } from 'discord.js'
+import { EmbedBuilder, userMention } from 'discord.js'
 import type { Link } from './policy.ts'
 import type { ResoniteClient } from './resonite/index.ts'
 import { displayName, notice } from './replies.ts'
@@ -7,7 +7,7 @@ const size = 10
 const labels = { online:'🟢 オンライン', offline:'⚫ オフライン', unknown:'🟡 未確認' }
 const order = { online:0, offline:1, unknown:2 }
 
-export async function onlineReply(page: number, all: () => Link[],
+export async function listReply(page: number, all: () => Link[],
   client: Pick<ResoniteClient, 'contactName' | 'getUsername' | 'getPresence'>,
   memberChecks: ReadonlyMap<string, number>) {
   function roster() {
@@ -22,7 +22,7 @@ export async function onlineReply(page: number, all: () => Link[],
         waiting = true
         continue
       }
-      users.push({ id:link.res, name:client.contactName(link.res), state:state ?? 'unknown' as const })
+      users.push({ id:link.res, discord:link.discord, name:client.contactName(link.res), state:state ?? 'unknown' as const })
     }
     users.sort((a,b) => order[a.state] - order[b.state] ||
       (a.name ?? '').localeCompare(b.name ?? '', 'ja') || a.id.localeCompare(b.id))
@@ -39,15 +39,15 @@ export async function onlineReply(page: number, all: () => Link[],
   // A member may have withdrawn while a missing contact name was being fetched.
   const latest = roster()
   if (latest.users.length !== users.length || latest.users.some((u,i) =>
-    u.id !== users[i].id || u.state !== users[i].state)) return notice('一覧が更新されました。もう一度 /online を実行してください。')
+    u.id !== users[i].id || u.discord !== users[i].discord || u.state !== users[i].state)) return notice('一覧が更新されました。もう一度 /list を実行してください。')
 
   const summary = Object.keys(labels).map(key => {
     const state = key as keyof typeof labels
     return labels[state] + ' ' + users.filter(u => u.state === state).length + '人'
   })
-  const lines = visible.map((u,i) => labels[u.state].split(' ')[0] + ' ' + names[i].replace(/[\r\n]+/g,' '))
+  const lines = visible.map((u,i) => labels[u.state].split(' ')[0] + ' ' + names[i].replace(/[\r\n]+/g,' ') + '（' + userMention(u.discord) + '）')
   const footer = [page + ' / ' + pages + ' ページ']
-  if (page < pages) footer.push('次へ /online page:' + (page + 1))
+  if (page < pages) footer.push('次へ /list page:' + (page + 1))
   if (latest.waiting) footer.push('一部のメンバーを確認中')
   return new EmbedBuilder().setColor(0x5268dc)
     .setDescription(summary.join('　') + '\n\n' + lines.join('\n'))

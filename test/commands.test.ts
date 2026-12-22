@@ -1,16 +1,16 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { ApplicationCommandType, PermissionsBitField, PermissionFlagsBits } from 'discord.js'
-import { commands } from '../src/commands.ts'
+import { commands, registerCommands } from '../src/commands.ts'
 import { canDebug, actionReply, debugAccount, displayName, statusReply } from '../src/replies.ts'
 
 test('only administrators can register access to diagnostics and pass the runtime check', () => {
   const definitions = commands.map(c => c.toJSON())
-  assert.deepEqual(definitions.map(c => c.name).sort(), ['debug','disable','enable','online','status'])
+  assert.deepEqual(definitions.map(c => c.name).sort(), ['debug','disable','enable','list','status'])
   for (const c of definitions) {
     assert.equal(c.type, ApplicationCommandType.ChatInput)
     assert.deepEqual(c.options?.map(o => o.name) ?? [],
-      c.name === 'enable' ? ['username','id'] : c.name === 'debug' ? ['member'] : c.name === 'online' ? ['page'] : [])
+      c.name === 'enable' ? ['username','id'] : c.name === 'debug' ? ['member'] : c.name === 'list' ? ['page'] : [])
     if (c.name === 'debug') assert.equal(c.default_member_permissions, String(PermissionFlagsBits.Administrator))
     else assert.ok(c.default_member_permissions == null)
   }
@@ -67,4 +67,19 @@ test('failed sender lookup never substitutes an ID or the recipient', async () =
 test('diagnostics pair the Resonite name with its ID', () => {
   assert.deepEqual(debugAccount('Alice','U-123').map(f => [f.name,f.value]),
     [['Resoniteユーザー','Alice'],['ResoniteユーザーID','`U-123`']])
+})
+
+test('registers list before removing the retired online slash command only', async () => {
+  const actions: string[] = []
+  const manager = {
+    create: async (c: {name:string}) => actions.push(c.name),
+    fetch: async () => [
+      {type:ApplicationCommandType.ChatInput, name:'online', id:'old'},
+      {type:ApplicationCommandType.User, name:'online', id:'keep'},
+      {type:ApplicationCommandType.ChatInput, name:'other', id:'other'}
+    ],
+    delete: async (id:string) => actions.push('delete:' + id)
+  }
+  await registerCommands(manager as unknown as Parameters<typeof registerCommands>[0])
+  assert.deepEqual(actions, [...commands.map(c=>c.name), 'delete:old'])
 })
