@@ -12,6 +12,12 @@ Node.js 24 / TypeScript / @microsoft/signalr / discord.js / SQLite。Discord Gat
 2. [Deploy Production](https://github.com/blhsrwznrghfzpr/resonite-discord-role-sync/actions/workflows/deploy.yml) の **Run workflow** で `main` を選択します。CLI なら `gh workflow run deploy.yml --ref main` です。実行開始時のコミットと現在の main が一致していれば、ビルド済みイメージに `production` タグを付けます。
 3. サーバーが約1分ごとにタグを確認し、新しいダイジェストだけを適用します。Actions の成功はタグの更新を示します。本番の反映結果は下記のサーバーログで確認します。
 
+### GHCR への公開に失敗した場合
+
+`Build ARM64 image` は `unknown blob` などの一時的なエラー時に、同じビルド済みイメージの送信を10秒、30秒、60秒待って最大3回再試行します。送信後はコミットのタグを GHCR から読み直し、送信時のダイジェストと一致した場合だけ成功とします。読み取り時の一時的なエラーは照会のみ再試行します。
+
+認証・権限エラーやダイジェストの不一致は再試行せず停止します。失敗時は Actions の公開ステップのログを確認し、原因が解消してから失敗したジョブを再実行してください。本番への反映は引き続き手動で開始します。
+
 ### サーバーの初回設定
 
 対象は `/home/<ユーザー名>/resonite-discord-role-sync` にある稼働中の Bot です。新規環境では先に下記のセットアップを行い、Discord と Resonite の接続を確認してください。Python 3.10 以上、systemd、Docker Compose v2、一般ユーザーでの Docker 操作、公開 GHCR パッケージが必要です。サーバーへ SSH 秘密鍵や GitHub の認証情報を追加する必要はありません。
