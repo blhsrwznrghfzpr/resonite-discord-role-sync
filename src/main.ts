@@ -1,3 +1,4 @@
+import { listDestination, listReply } from './list.ts'
 import { readFileSync } from 'node:fs'
 import { DatabaseSync } from 'node:sqlite'
 import { Client, Events, GatewayIntentBits, MessageFlags,
@@ -32,6 +33,7 @@ const token = env.RESONITE_SESSION_TOKEN ?? readFileSync('data/token','utf8').tr
 const res = createResoniteClient({
   userId: env.RESONITE_USER_ID, token, log, onChange: () => { dirty = true }
 })
+const memberChecks = new Map<string, number>()
 const syncedAt = new Map<string, number>()
 const unknown = new Map<string, number>()
 // Only log aggregate counts. Individual timestamps stay in memory for /debug.
@@ -48,6 +50,7 @@ const { get, all, enable, disable } = registrations(db, res.requestFriend, previ
     res.forget(previous.res)
     unknown.delete(previous.discord)
     syncedAt.delete(previous.discord)
+    memberChecks.delete(previous.discord)
   }
   dirty = true
 })
@@ -92,10 +95,33 @@ async function handle(i: ChatInputCommandInteraction) {
 }
 
 bot.on(Events.InteractionCreate, async i => {
-  if (!i.isChatInputCommand() || !activeGuild?.available || i.guildId !== activeGuild.id) return
+  if (!activeGuild?.available || i.guildId !== activeGuild.id) return
+  if (i.isButton() && i.customId.startsWith('list:')) {
+    const page = listDestination(i.customId, i.user.id)
+    try {
+      if (!page) {
+        await i.reply({content:'このボタンは利用できません。', flags:MessageFlags.Ephemeral})
+        return
+      }
+      await i.deferUpdate()
+      await i.editReply(await listReply(i.user.id, page, all, res, memberChecks))
+    } catch {
+      log.warn('List pagination failed')
+      if (i.deferred) await i.followUp({
+        content:'一覧を更新できませんでした。もう一度お試しください。', flags:MessageFlags.Ephemeral
+      }).catch(() => {})
+    }
+    return
+  }
+  if (!i.isChatInputCommand()) return
   if (!commands.some(command => command.name === i.commandName)) return
   try {
     await i.deferReply({ flags: MessageFlags.Ephemeral })
+    if (i.commandName === 'list') {
+      const page = i.options.getInteger('page') ?? 1
+      await i.editReply(await listReply(i.user.id, page, all, res, memberChecks))
+      return
+    }
     await i.editReply({ embeds:[await handle(i)], allowedMentions:{parse:[]} })
   } catch {
     log.warn('Command failed')
@@ -128,8 +154,10 @@ async function reconcile(guild: Guild) {
     members: for (const link of all()) {
       try {
         const goal = desired(link)
-        if (goal === 'hold') continue
+        if (goal === 'hold' && !res.getPresence(link.res).mutual) continue
         const member = await guild.members.fetch({user: link.discord, force: true})
+        if (link.enabled && get(link.discord)?.res === link.res) memberChecks.set(link.discord, Date.now())
+        if (goal === 'hold') continue
         const plan = changes(goal, new Set(member.roles.cache.keys()), online, offline)
         for (const step of plan) {
           const latest = get(link.discord)
@@ -141,7 +169,10 @@ async function reconcile(guild: Guild) {
         if ((goal === 'online' || goal === 'offline') && current?.res === link.res && desired(current) === goal) {
           syncedAt.set(link.discord, Date.now())
         }
-      } catch { log.warn('Member sync failed; will retry') }
+      } catch (error) {
+        if (error instanceof Error && 'code' in error && error.code === 10007) memberChecks.delete(link.discord)
+        log.warn('Member sync failed; will retry')
+      }
     }
   } catch (error) {
     if (error instanceof DisplayRoleError) log.error(error.message)

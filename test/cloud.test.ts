@@ -43,10 +43,12 @@ test('reconnect refreshes only enabled mutual friends, drops stale and unrelated
   let friends = ['U-a','U-b']
   t.mock.method(globalThis,'fetch', async (_url: string, init: RequestInit) =>
     init.method === 'PATCH' ? new Response(null, {status:204}) :
-      Response.json(friends.map(id => ({id,contactStatus:'Accepted',isAccepted:true}))))
+      Response.json(friends.map(id => ({id,contactUsername:'Alice',contactStatus:'Accepted',isAccepted:true}))))
   const client = createResoniteClient(options)
   t.after(() => client.stop())
   await client.refresh(['U-a','U-c'])
+  assert.equal(client.contactName('U-a'), 'Alice')
+  assert.equal(client.contactName('U-b'), undefined)
   assert.deepEqual(calls,[['RequestStatus','U-a',true]])
   assert.equal(client.getDiagnostics('U-a').requestedAt, now)
   assert.equal(client.getDiagnostics('U-c').requestedAt, undefined)
