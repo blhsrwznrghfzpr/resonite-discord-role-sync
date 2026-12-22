@@ -13,11 +13,14 @@ export type PresenceDiagnostics = {
   reason?: 'expired' | 'unsupported' | 'disconnected' | 'inferredOffline'
 }
 
-type Entry = PresenceDiagnostics & { state?: State, silentSince?: number }
-const maxRequestGap = 90000
+export const pollInterval = 10 * 60_000
+// Allow the next contact refresh and sequential status requests to finish.
+const maxAge = pollInterval + 90_000
+const notificationWindow = 15_000
+type Entry = PresenceDiagnostics & { state?: State, poll?: { inferAt?: number } }
 
 function resetSilence(entry: Entry) {
-  entry.silentSince = undefined
+  entry.poll = undefined
   if (entry.reason === 'inferredOffline') {
     entry.state = undefined
     entry.reason = undefined
@@ -49,19 +52,21 @@ export function trackPresence(onChange: () => void) {
         continue
       }
       const previous = entry.state
-      const { requestedAt, receivedAt } = entry
-      if (requestedAt === undefined || now - requestedAt > maxRequestGap) resetSilence(entry)
-      if (entry.state && entry.reason !== 'inferredOffline' && receivedAt !== undefined && now - receivedAt > 180000) {
+      const inferred = entry.reason === 'inferredOffline'
+      const updated = inferred ? entry.requestedAt : entry.receivedAt
+      if (entry.state && updated !== undefined && now - updated > maxAge) {
         entry.state = undefined
         entry.reason = 'expired'
         counts.expired++
       }
-      // Logged-out clients may never send an Offline event. Require two acknowledged
-      // polls in separate cycles and give the asynchronous notification time to arrive.
-      if (!entry.state && entry.silentSince !== undefined && requestedAt !== undefined &&
-          requestedAt - entry.silentSince >= 45000 && now - requestedAt >= 15000) {
-        entry.state = 'offline'
-        entry.reason = 'inferredOffline'
+      // A logged-out client may not answer. Only an acknowledged, unanswered
+      // request can infer offline. Silence between scheduled polls is normal.
+      if (entry.poll?.inferAt !== undefined && now >= entry.poll.inferAt) {
+        entry.poll = undefined
+        if (entry.requestedAt !== undefined && now - entry.requestedAt <= maxAge) {
+          entry.state = 'offline'
+          entry.reason = 'inferredOffline'
+        }
       }
       if (previous !== entry.state) onChange()
     }
@@ -96,6 +101,7 @@ export function trackPresence(onChange: () => void) {
     const { userId, onlineStatus } = event.data
     const entry = watched.get(userId)
     if (!entry || !friends?.has(userId)) return
+    const previous = entry.state
     resetSilence(entry)
     entry.state = classify(onlineStatus)
     if (entry.state) {
@@ -106,7 +112,7 @@ export function trackPresence(onChange: () => void) {
       entry.reason = 'unsupported'
       counts.unsupported++
     }
-    onChange()
+    if (previous !== entry.state) onChange()
   }
 
   function getPresence(id: string): Presence {
@@ -118,18 +124,24 @@ export function trackPresence(onChange: () => void) {
     return { requestedAt, receivedAt, reason }
   }
 
-  function requested(id: string, success: boolean) {
+  function startRequest(id: string, fullRefresh: boolean) {
     const entry = watched.get(id)
     if (!entry || !friends?.has(id)) return
-    if (success) {
-      const now = Date.now()
-      if (entry.requestedAt !== undefined && now - entry.requestedAt > maxRequestGap) resetSilence(entry)
-      entry.silentSince ??= now
-      entry.requestedAt = now
-      counts.sent++
-    } else {
-      resetSilence(entry)
-      counts.sendFailed++
+    if (!fullRefresh && entry.requestedAt !== undefined) return
+    // ReceiveStatusUpdate can precede the hub acknowledgement. A notification
+    // detaches this poll so a late acknowledgement cannot override it.
+    const poll: Entry['poll'] = {}
+    entry.poll = poll
+    return (success: boolean) => {
+      if (watched.get(id) !== entry || !friends?.has(id)) return
+      if (success) {
+        entry.requestedAt = Date.now()
+        poll.inferAt = entry.requestedAt + notificationWindow
+        counts.sent++
+      } else {
+        resetSilence(entry)
+        counts.sendFailed++
+      }
     }
   }
 
@@ -146,5 +158,5 @@ export function trackPresence(onChange: () => void) {
   }
 
   return { watch, setFriends, receive, getPresence, forget, isWatched: (id: string) => watched.has(id),
-    requested, getDiagnostics, takeMetrics }
+    startRequest, getDiagnostics, takeMetrics }
 }

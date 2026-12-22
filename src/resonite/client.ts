@@ -2,7 +2,7 @@ import { fetchUsername } from './users.ts'
 import { HubConnectionBuilder, HttpTransportType, LogLevel } from '@microsoft/signalr'
 import { api, authorization } from './api.ts'
 import { fetchContacts, friendRequests, mutualFriends } from './contacts.ts'
-import { trackPresence } from './presence.ts'
+import { pollInterval, trackPresence } from './presence.ts'
 import { sessionKeeper } from './session.ts'
 import { uid, type Logger, type RequestFriend } from './types.ts'
 
@@ -34,6 +34,7 @@ export function createResoniteClient({ userId, token, log, onChange }: ClientOpt
   let nextStart = 0
   let failures = 0
   let nextRefresh = 0
+  let contactsChanged = false
   let pending = false
   let closed = false
 
@@ -54,12 +55,14 @@ export function createResoniteClient({ userId, token, log, onChange }: ClientOpt
     if (closed) return
     const enabled = new Set(ids)
     for (const id of names.keys()) if (!enabled.has(id)) names.delete(id)
-    if (presence.watch(ids)) nextRefresh = 0
-    if (pending || Date.now() < nextStart || (connected && Date.now() < nextRefresh)) return
+    if (presence.watch(ids)) contactsChanged = true
+    const now = Date.now()
+    const fullRefresh = !connected || now >= nextRefresh
+    if (pending || now < nextStart || (!fullRefresh && !contactsChanged)) return
     pending = true
     const epoch = generation
-    // A new watch or friend request can make another refresh due while we wait.
-    nextRefresh = Date.now() + 60000
+    contactsChanged = false
+    if (fullRefresh) nextRefresh = now + pollInterval
     try {
       if (!connected) {
         await hub.start()
@@ -78,9 +81,11 @@ export function createResoniteClient({ userId, token, log, onChange }: ClientOpt
         }
       }
       presence.setFriends(current)
-      for (const id of ids) {
+      for (const id of enabled) {
         if (epoch !== generation) return
-        if (!current.has(id) || !presence.isWatched(id)) continue
+        // Adding a member must not poll everyone again or postpone the next sweep.
+        const complete = presence.startRequest(id, fullRefresh)
+        if (!complete) continue
         let timer: ReturnType<typeof setTimeout> | undefined
         try {
           const result = await Promise.race([
@@ -90,9 +95,9 @@ export function createResoniteClient({ userId, token, log, onChange }: ClientOpt
             })
           ])
           if (result === false) throw Error('Status request rejected')
-          if (epoch === generation) presence.requested(id, true)
+          if (epoch === generation) complete(true)
         } catch (error) {
-          presence.requested(id, false)
+          if (epoch === generation) complete(false)
           throw error
         } finally { clearTimeout(timer) }
       }
@@ -110,7 +115,7 @@ export function createResoniteClient({ userId, token, log, onChange }: ClientOpt
     if (!connected || closed) return 'unknown'
     const epoch = generation
     const result = await request(id, () => epoch === generation && active())
-    nextRefresh = 0
+    contactsChanged = true
     return result
   }
 
