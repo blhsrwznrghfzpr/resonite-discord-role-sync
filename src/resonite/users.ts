@@ -14,8 +14,8 @@ export async function resolveUsername(name: string): Promise<string | undefined>
   if (user.username === name) return user.id
 }
 
-export async function fetchUsername(id: string, headers: HeadersInit) {
-  const response = await request('/users/' + uid.parse(id), { headers })
+export async function fetchUsername(id: string, headers: HeadersInit, timeout = 15000) {
+  const response = await request('/users/' + uid.parse(id), { headers }, timeout)
   if (!response.ok) throw Error('User lookup failed')
   return z.object({ username: z.string().min(1) }).parse(await response.json()).username
 }

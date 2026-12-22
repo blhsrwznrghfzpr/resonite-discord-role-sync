@@ -7,7 +7,8 @@ import { z } from 'zod'
 import { changes, target, type Link } from './policy.ts'
 import { createResoniteClient, uid } from './resonite/index.ts'
 import { displayRoles, DisplayRoleError } from './roles.ts'
-import { registrations, registrationHelp, disclosure } from './registration.ts'
+import { canDebug, notice, displayName, actionReply, statusReply } from './replies.ts'
+import { registrations } from './registration.ts'
 import { guildSelector } from './guild.ts'
 import { commands, registerCommands } from './commands.ts'
 import { statusText } from './status.ts'
@@ -31,8 +32,9 @@ const token = env.RESONITE_SESSION_TOKEN ?? readFileSync('data/token','utf8').tr
 const res = createResoniteClient({
   userId: env.RESONITE_USER_ID, token, log, onChange: () => { dirty = true }
 })
+const syncedAt = new Map<string, number>()
 const unknown = new Map<string, number>()
-// Only log aggregate counts. Individual timestamps stay in memory for /status.
+// Only log aggregate counts. Individual timestamps stay in memory for /debug.
 const metricsTimer = setInterval(() => {
   const metrics = res.takeMetrics()
   if (!metrics.watched && !metrics.sent && !metrics.valid) return
@@ -45,6 +47,7 @@ const { get, all, enable, disable } = registrations(db, res.requestFriend, previ
   if (previous) {
     res.forget(previous.res)
     unknown.delete(previous.discord)
+    syncedAt.delete(previous.discord)
   }
   dirty = true
 })
@@ -65,15 +68,27 @@ function desired(link: Link) {
 async function handle(i: ChatInputCommandInteraction) {
   const action = i.commandName
   const id = i.user.id
-  if (action === 'enable') return enable(id, i.options.getString('id'), i.options.getString('username'))
-  if (action === 'disable') return disable(id)
-  if (action !== 'status') return registrationHelp
+  if (action === 'enable') {
+    const result = await enable(id, i.options.getString('id'), i.options.getString('username'))
+    return actionReply(result, res.getUsername)
+  }
+  if (action === 'disable') return actionReply(disable(id), res.getUsername)
+  if (action === 'debug') {
+    if (!canDebug(i.memberPermissions)) return notice('管理者のみ利用できます。')
+    const member = i.options.getUser('member') ?? i.user
+    const link = get(member.id)
+    const debug = notice('未登録です。', 0x5268dc).setTitle('Resonite 同期診断')
+      .addFields({ name:'Discord', value:member.username })
+    if (!link) return debug
+    debug.addFields({ name:'Resonite', value:link.res })
+    if (!link.enabled) return debug.setDescription('同期停止中')
+    if (res.getPresence(link.res).mutual === false) return debug.setDescription('相互フレンド未成立')
+    return debug.setDescription(statusText(desired(link), res.getDiagnostics(link.res), unknown.get(member.id)))
+  }
   const link = get(id)
-  if (!link) return '未登録です。' + registrationHelp + '\n' + disclosure
-  if (!link.enabled) return link.res + ' 同期停止中。\n' + disclosure
-  const status = res.getPresence(link.res).mutual === false ? '相互フレンド待ち' :
-    statusText(desired(link), res.getDiagnostics(link.res), unknown.get(id))
-  return link.res + ' 同期有効 / ' + status + '\n' + disclosure
+  if (!link) return notice('未登録です。/enable で登録できます。')
+  const name = await displayName(link.res, res.getUsername)
+  return statusReply(name, !!link.enabled, res.getPresence(link.res), syncedAt.get(id))
 }
 
 bot.on(Events.InteractionCreate, async i => {
@@ -81,8 +96,13 @@ bot.on(Events.InteractionCreate, async i => {
   if (!commands.some(command => command.name === i.commandName)) return
   try {
     await i.deferReply({ flags: MessageFlags.Ephemeral })
-    await i.editReply(await handle(i))
-  } catch { log.warn('Command failed') }
+    await i.editReply({ embeds:[await handle(i)], allowedMentions:{parse:[]} })
+  } catch {
+    log.warn('Command failed')
+    if (i.deferred && !i.replied) await i.editReply({
+      embeds:[notice('処理結果を確認できません。/status をお試しください。')]
+    }).catch(() => {})
+  }
 })
 bot.on(Events.Error, () => log.warn('Discord connection error'))
 let busy = false
@@ -105,7 +125,7 @@ async function reconcile(guild: Guild) {
       }
     })
     const { online, offline } = ids
-    for (const link of all()) {
+    members: for (const link of all()) {
       try {
         const goal = desired(link)
         if (goal === 'hold') continue
@@ -113,9 +133,13 @@ async function reconcile(guild: Guild) {
         const plan = changes(goal, new Set(member.roles.cache.keys()), online, offline)
         for (const step of plan) {
           const latest = get(link.discord)
-          if (!latest || latest.res !== link.res || desired(latest) !== goal) break
+          if (!latest || latest.res !== link.res || desired(latest) !== goal) continue members
           if (step.add) await member.roles.add(step.id)
           else await member.roles.remove(step.id)
+        }
+        const current = get(link.discord)
+        if ((goal === 'online' || goal === 'offline') && current?.res === link.res && desired(current) === goal) {
+          syncedAt.set(link.discord, Date.now())
         }
       } catch { log.warn('Member sync failed; will retry') }
     }
