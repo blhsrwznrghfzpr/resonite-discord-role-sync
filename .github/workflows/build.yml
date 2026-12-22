@@ -18,7 +18,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
-      - name: Test the server updater
+      - name: Test image publishing and the server updater
         run: python3 -m unittest discover -s deploy -v
       - name: Build, typecheck and test
         run: |
@@ -30,11 +30,13 @@ jobs:
             --tag "$image" .
           bash deploy/smoke.sh "$image"
           bash deploy/smoke.sh "$image" 1001:1001
-      - name: Publish the tested commit to GHCR
+      - name: Publish and verify the tested commit on GHCR
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
+          set -euo pipefail
           echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
-          docker push "$IMAGE"
-          echo "Built \`$IMAGE\`. Run **Deploy Production** to promote this revision." >> "$GITHUB_STEP_SUMMARY"
+          unset GH_TOKEN
+          digest=$(python3 deploy/publish.py "$IMAGE")
+          echo "Verified \`$IMAGE@$digest\`. Run **Deploy Production** to promote this revision." >> "$GITHUB_STEP_SUMMARY"
