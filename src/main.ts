@@ -1,8 +1,9 @@
-import { listDestination, listReply } from './list.ts'
+import { listDestination, listReply, type ListKind } from './list.ts'
+import { debugListReply } from './debug-list.ts'
 import { readFileSync } from 'node:fs'
 import { DatabaseSync } from 'node:sqlite'
 import { Client, Events, GatewayIntentBits, MessageFlags,
-  type ChatInputCommandInteraction, type Guild } from 'discord.js'
+  type ButtonInteraction, type ChatInputCommandInteraction, type Guild } from 'discord.js'
 import { pino } from 'pino'
 import { z } from 'zod'
 import { changes, target, type Link } from './policy.ts'
@@ -94,17 +95,26 @@ async function handle(i: ChatInputCommandInteraction) {
   return statusReply(name, !!link.enabled, res.getPresence(link.res), syncedAt.get(id))
 }
 
+function renderList(i: ButtonInteraction | ChatInputCommandInteraction, kind: ListKind, page: number) {
+  if (kind === 'debug-list') {
+    return debugListReply(i.user.id, page, i.memberPermissions, { all, res, unknown, syncedAt, memberChecks })
+  }
+  return listReply(i.user.id, page, all, res, memberChecks)
+}
+
 bot.on(Events.InteractionCreate, async i => {
   if (!activeGuild?.available || i.guildId !== activeGuild.id) return
-  if (i.isButton() && i.customId.startsWith('list:')) {
-    const page = listDestination(i.customId, i.user.id)
+  if (i.isButton()) {
+    const kind = i.customId.split(':', 1)[0]
+    if (kind !== 'list' && kind !== 'debug-list') return
+    const page = listDestination(i.customId, i.user.id, kind)
     try {
       if (!page) {
         await i.reply({content:'このボタンは利用できません。', flags:MessageFlags.Ephemeral})
         return
       }
       await i.deferUpdate()
-      await i.editReply(await listReply(i.user.id, page, all, res, memberChecks))
+      await i.editReply(await renderList(i, kind, page))
     } catch {
       log.warn('List pagination failed')
       if (i.deferred) await i.followUp({
@@ -117,9 +127,9 @@ bot.on(Events.InteractionCreate, async i => {
   if (!commands.some(command => command.name === i.commandName)) return
   try {
     await i.deferReply({ flags: MessageFlags.Ephemeral })
-    if (i.commandName === 'list') {
+    if (i.commandName === 'list' || i.commandName === 'debug-list') {
       const page = i.options.getInteger('page') ?? 1
-      await i.editReply(await listReply(i.user.id, page, all, res, memberChecks))
+      await i.editReply(await renderList(i, i.commandName, page))
       return
     }
     await i.editReply({ embeds:[await handle(i)], allowedMentions:{parse:[]} })
