@@ -1,4 +1,4 @@
-import { listReply } from './list.ts'
+import { listDestination, listReply } from './list.ts'
 import { readFileSync } from 'node:fs'
 import { DatabaseSync } from 'node:sqlite'
 import { Client, Events, GatewayIntentBits, MessageFlags,
@@ -71,9 +71,6 @@ function desired(link: Link) {
 async function handle(i: ChatInputCommandInteraction) {
   const action = i.commandName
   const id = i.user.id
-  if (action === 'list') {
-    return listReply(i.options.getInteger('page') ?? 1, all, res, memberChecks)
-  }
   if (action === 'enable') {
     const result = await enable(id, i.options.getString('id'), i.options.getString('username'))
     return actionReply(result, res.getUsername, env.RESONITE_USER_ID)
@@ -98,10 +95,33 @@ async function handle(i: ChatInputCommandInteraction) {
 }
 
 bot.on(Events.InteractionCreate, async i => {
-  if (!i.isChatInputCommand() || !activeGuild?.available || i.guildId !== activeGuild.id) return
+  if (!activeGuild?.available || i.guildId !== activeGuild.id) return
+  if (i.isButton() && i.customId.startsWith('list:')) {
+    const page = listDestination(i.customId, i.user.id)
+    try {
+      if (!page) {
+        await i.reply({content:'このボタンは利用できません。', flags:MessageFlags.Ephemeral})
+        return
+      }
+      await i.deferUpdate()
+      await i.editReply(await listReply(i.user.id, page, all, res, memberChecks))
+    } catch {
+      log.warn('List pagination failed')
+      if (i.deferred) await i.followUp({
+        content:'一覧を更新できませんでした。もう一度お試しください。', flags:MessageFlags.Ephemeral
+      }).catch(() => {})
+    }
+    return
+  }
+  if (!i.isChatInputCommand()) return
   if (!commands.some(command => command.name === i.commandName)) return
   try {
     await i.deferReply({ flags: MessageFlags.Ephemeral })
+    if (i.commandName === 'list') {
+      const page = i.options.getInteger('page') ?? 1
+      await i.editReply(await listReply(i.user.id, page, all, res, memberChecks))
+      return
+    }
     await i.editReply({ embeds:[await handle(i)], allowedMentions:{parse:[]} })
   } catch {
     log.warn('Command failed')
