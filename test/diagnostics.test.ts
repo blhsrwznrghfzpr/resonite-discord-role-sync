@@ -45,6 +45,88 @@ test('a successful send does not refresh the last known state or reset stale dia
   assert.equal(target(link, tracker.getPresence(id), true), 'offline')
 })
 
+test('two silent polls infer offline after a response window, never fabricate a receipt, and recover on login', t => {
+  let now = 0
+  t.mock.method(Date, 'now', () => now)
+  const tracker = setup()
+  tracker.requested(id, true)
+  now = 60000
+  tracker.watch([id])
+  assert.equal(tracker.getPresence(id).state, undefined)
+  tracker.requested(id, true)
+  now += 14999
+  tracker.watch([id])
+  assert.equal(tracker.getPresence(id).state, undefined)
+  now++
+  tracker.watch([id])
+  assert.equal(target(link, tracker.getPresence(id), true), 'offline')
+  const info = tracker.getDiagnostics(id)
+  assert.equal(info.receivedAt, undefined)
+  assert.match(statusText('offline', info), /推定/)
+  assert.equal(tracker.takeMetrics().valid, 0)
+  for (let i = 0; i < 10; i++) {
+    now += 60000
+    tracker.watch([id])
+    tracker.requested(id, true)
+    assert.equal(tracker.getPresence(id).state, 'offline')
+  }
+  tracker.receive({userId:id, onlineStatus:'Online'})
+  assert.equal(tracker.getPresence(id).state, 'online')
+  assert.equal(tracker.getDiagnostics(id).reason, undefined)
+})
+
+test('healthy silent polling after logout replaces expired online presence and preserves offline', t => {
+  let now = 0
+  t.mock.method(Date, 'now', () => now)
+  for (const status of ['Online', 'Offline']) {
+    const tracker = setup()
+    tracker.receive({userId:id, onlineStatus:status})
+    for (let i = 0; i < 3; i++) {
+      now += 60000
+      tracker.watch([id])
+      assert.equal(tracker.getPresence(id).state, status.toLowerCase())
+      tracker.requested(id, true)
+    }
+    now += 16000
+    tracker.watch([id])
+    assert.equal(tracker.getPresence(id).state, 'offline')
+    assert.equal(tracker.getDiagnostics(id).reason, 'inferredOffline')
+    assert.equal(tracker.takeMetrics().expired, 1)
+    tracker.setFriends(new Set())
+    assert.equal(target(link, tracker.getPresence(id), false), 'clear')
+    assert.equal(tracker.getDiagnostics(id).reason, undefined)
+  }
+})
+
+test('interruptions and unrecognized events break a run of silent polls', t => {
+  let now = 0
+  t.mock.method(Date, 'now', () => now)
+  for (const interruption of ['disconnect','failed','gap','unsupported','malformed','forget']) {
+    const tracker = setup()
+    tracker.requested(id, true)
+    now += 60000
+    tracker.requested(id, true)
+    now += 16000
+    tracker.watch([id])
+    assert.equal(tracker.getPresence(id).state, 'offline')
+    switch (interruption) {
+      case 'disconnect': tracker.setFriends(undefined); break
+      case 'failed': tracker.requested(id, false); break
+      case 'gap': now += 90000; break
+      case 'unsupported': tracker.receive({userId:id, onlineStatus:'unknown'}); break
+      case 'malformed': tracker.receive({userId:id, onlineStatus:null}); break
+      case 'forget': tracker.watch([]); break
+    }
+    tracker.watch([id])
+    assert.equal(tracker.getPresence(id).state, undefined, interruption)
+    tracker.setFriends(new Set([id]))
+    tracker.requested(id, true)
+    now += 60000
+    tracker.watch([id])
+    assert.equal(tracker.getPresence(id).state, undefined, interruption)
+  }
+})
+
 test('diagnostics count only expected fields and do not expose payloads or identifiers', () => {
   const tracker = setup()
   tracker.requested(id, true)

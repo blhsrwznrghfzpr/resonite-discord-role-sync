@@ -21,6 +21,9 @@ export function statusText(goal: Target, info: PresenceDiagnostics, expiry?: num
       lines.push(timestamp(expiry) + ' まで状態不明なら、両方の表示ロールを外します。')
     }
   } else lines.push(goal === 'online' ? 'オンライン（online）' : 'オフライン（offline）')
+  if (goal === 'offline' && info.reason === 'inferredOffline') {
+    lines.push('複数回の状態要求が成功し、通知が届かないためオフラインと推定しています。')
+  }
   lines.push('最後の状態要求　' + (info.requestedAt === undefined ? '未送信' : timestamp(info.requestedAt)))
   lines.push('最後に受信した有効な通知　' + (info.receivedAt === undefined ? '未受信' : timestamp(info.receivedAt)))
   return lines.join('\n')

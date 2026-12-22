@@ -10,7 +10,18 @@ export function classify(value: string): State | undefined {
 export type PresenceDiagnostics = {
   requestedAt?: number
   receivedAt?: number
-  reason?: 'expired' | 'unsupported' | 'disconnected'
+  reason?: 'expired' | 'unsupported' | 'disconnected' | 'inferredOffline'
+}
+
+type Entry = PresenceDiagnostics & { state?: State, silentSince?: number }
+const maxRequestGap = 90000
+
+function resetSilence(entry: Entry) {
+  entry.silentSince = undefined
+  if (entry.reason === 'inferredOffline') {
+    entry.state = undefined
+    entry.reason = undefined
+  }
 }
 
 function counters() {
@@ -19,7 +30,7 @@ function counters() {
 
 export function trackPresence(onChange: () => void) {
   let friends: Set<string> | undefined
-  const watched = new Map<string, PresenceDiagnostics & { state?: State }>()
+  const watched = new Map<string, Entry>()
   let counts = counters()
 
   function watch(ids: readonly string[]) {
@@ -33,13 +44,26 @@ export function trackPresence(onChange: () => void) {
     }
     const now = Date.now()
     for (const [id, entry] of watched) {
-      if (!allowed.has(id)) forget(id)
-      else if (entry.state && entry.receivedAt !== undefined && now - entry.receivedAt > 180000) {
+      if (!allowed.has(id)) {
+        forget(id)
+        continue
+      }
+      const previous = entry.state
+      const { requestedAt, receivedAt } = entry
+      if (requestedAt === undefined || now - requestedAt > maxRequestGap) resetSilence(entry)
+      if (entry.state && entry.reason !== 'inferredOffline' && receivedAt !== undefined && now - receivedAt > 180000) {
         entry.state = undefined
         entry.reason = 'expired'
         counts.expired++
-        onChange()
       }
+      // Logged-out clients may never send an Offline event. Require two acknowledged
+      // polls in separate cycles and give the asynchronous notification time to arrive.
+      if (!entry.state && entry.silentSince !== undefined && requestedAt !== undefined &&
+          requestedAt - entry.silentSince >= 45000 && now - requestedAt >= 15000) {
+        entry.state = 'offline'
+        entry.reason = 'inferredOffline'
+      }
+      if (previous !== entry.state) onChange()
     }
     return added
   }
@@ -48,6 +72,7 @@ export function trackPresence(onChange: () => void) {
     friends = current
     for (const [id, entry] of watched) {
       if (!current) {
+        resetSilence(entry)
         entry.state = undefined
         entry.reason = 'disconnected'
       } else if (!current.has(id)) watched.set(id, {})
@@ -59,11 +84,19 @@ export function trackPresence(onChange: () => void) {
     const event = notice.safeParse(raw)
     if (!event.success) {
       counts.malformed++
+      if (raw && typeof raw === 'object' && 'userId' in raw && typeof raw.userId === 'string') {
+        const entry = watched.get(raw.userId)
+        if (entry) {
+          resetSilence(entry)
+          onChange()
+        }
+      }
       return
     }
     const { userId, onlineStatus } = event.data
     const entry = watched.get(userId)
     if (!entry || !friends?.has(userId)) return
+    resetSilence(entry)
     entry.state = classify(onlineStatus)
     if (entry.state) {
       entry.receivedAt = Date.now()
@@ -87,11 +120,17 @@ export function trackPresence(onChange: () => void) {
 
   function requested(id: string, success: boolean) {
     const entry = watched.get(id)
-    if (!entry) return
+    if (!entry || !friends?.has(id)) return
     if (success) {
-      entry.requestedAt = Date.now()
+      const now = Date.now()
+      if (entry.requestedAt !== undefined && now - entry.requestedAt > maxRequestGap) resetSilence(entry)
+      entry.silentSince ??= now
+      entry.requestedAt = now
       counts.sent++
-    } else counts.sendFailed++
+    } else {
+      resetSilence(entry)
+      counts.sendFailed++
+    }
   }
 
   function takeMetrics() {
