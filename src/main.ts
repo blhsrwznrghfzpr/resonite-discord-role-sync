@@ -1,3 +1,4 @@
+import { presenceStore } from './presence-store.ts'
 import { listDestination, listReply, type ListKind } from './list.ts'
 import { debugListReply } from './debug-list.ts'
 import { readFileSync } from 'node:fs'
@@ -32,7 +33,7 @@ const bot = new Client({ intents: [GatewayIntentBits.Guilds] })
 let dirty = true
 const token = env.RESONITE_SESSION_TOKEN ?? readFileSync('data/token','utf8').trim()
 const res = createResoniteClient({
-  userId: env.RESONITE_USER_ID, token, log, onChange: () => { dirty = true }
+  userId: env.RESONITE_USER_ID, token, log, history: presenceStore(db), onChange: () => { dirty = true }
 })
 const memberChecks = new Map<string, number>()
 const syncedAt = new Map<string, number>()
@@ -199,6 +200,7 @@ bot.once(Events.ClientReady, client => {
   let waiting = ''
   let registering = false
   let retryAt = 0
+  let lastTick = Date.now()
   async function tick() {
     if (!client.isReady() || registering) return
     const guild = selectGuild(client.guilds.cache)
@@ -224,6 +226,9 @@ bot.once(Events.ClientReady, client => {
         return
       } finally { registering = false }
     }
+    const now = Date.now()
+    if (now - lastTick > 30000) res.interrupt()
+    lastTick = now
     void res.refresh(all().filter(l => l.enabled).map(l => l.res))
     void reconcile(guild)
   }
