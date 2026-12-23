@@ -6,18 +6,19 @@ import { canDebug, actionReply, debugAccount, displayName, statusReply } from '.
 
 test('only administrators can register access to diagnostics and pass the runtime check', () => {
   const definitions = commands.map(c => c.toJSON())
-  assert.deepEqual(definitions.map(c => c.name).sort(), ['debug','debug-list','disable','enable','list','status'])
+  assert.deepEqual(definitions.map(c => c.name).sort(), ['debug','disable','enable','list','status'])
   for (const c of definitions) {
     assert.equal(c.type, ApplicationCommandType.ChatInput)
-    const isList = c.name === 'list' || c.name === 'debug-list'
+    const isList = c.name === 'list'
     assert.deepEqual(c.options?.map(o => o.name) ?? [],
       c.name === 'enable' ? ['username','id'] : c.name === 'debug' ? ['member'] : isList ? ['page'] : [])
+    if (c.name === 'debug') assert.ok(!c.options![0].required)
     if (isList) {
       const page = c.options![0]
       assert.ok('min_value' in page && page.min_value === 1)
       assert.ok(!page.required)
     }
-    if (c.name === 'debug' || c.name === 'debug-list') assert.equal(c.default_member_permissions, String(PermissionFlagsBits.Administrator))
+    if (c.name === 'debug') assert.equal(c.default_member_permissions, String(PermissionFlagsBits.Administrator))
     else assert.ok(c.default_member_permissions == null)
   }
   assert.equal(canDebug(null),false)
@@ -75,19 +76,21 @@ test('diagnostics pair the Resonite name with its ID', () => {
     [['Resoniteユーザー','Alice'],['ResoniteユーザーID','`U-123`']])
 })
 
-test('registers list before removing the retired online slash command only', async () => {
+test('registers replacements before removing only retired slash commands', async () => {
   const actions: string[] = []
   const manager = {
     create: async (c: {name:string}) => actions.push(c.name),
     fetch: async () => [
       {type:ApplicationCommandType.ChatInput, name:'online', id:'old'},
+      {type:ApplicationCommandType.ChatInput, name:'debug-list', id:'legacy-debug'},
+      {type:ApplicationCommandType.User, name:'debug-list', id:'keep-debug'},
       {type:ApplicationCommandType.User, name:'online', id:'keep'},
       {type:ApplicationCommandType.ChatInput, name:'other', id:'other'}
     ],
     delete: async (id:string) => actions.push('delete:' + id)
   }
   await registerCommands(manager as unknown as Parameters<typeof registerCommands>[0])
-  assert.deepEqual(actions, [...commands.map(c=>c.name), 'delete:old'])
+  assert.deepEqual(actions, [...commands.map(c=>c.name), 'delete:old', 'delete:legacy-debug'])
 })
 
 test('enable allows both options to be omitted and keeps pending approval guidance', async () => {

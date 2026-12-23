@@ -87,7 +87,7 @@ export function debugListReply(owner: string, page: number, permissions: Paramet
   ]
   const embed = new EmbedBuilder().setColor(0x5268dc).setTitle('Resonite 同期診断一覧')
     .setDescription(rows.length ? summary.join('\n') : '登録者はいません。')
-    .setFooter({text:current + ' / ' + pages + ' ページ ・ 判定の詳細は /debug'})
+    .setFooter({text:current + ' / ' + pages + ' ページ ・ 詳細は /debug member:@対象者'})
     .setTimestamp(now)
   for (const { link, state } of visible) embed.addFields(field(link, state, source, now))
   return pageReply(embed, owner, current, pages, 'debug-list')

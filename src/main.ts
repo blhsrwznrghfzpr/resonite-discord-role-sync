@@ -79,7 +79,7 @@ async function handle(i: ChatInputCommandInteraction) {
   if (action === 'disable') return actionReply(disable(id), res.getUsername, env.RESONITE_USER_ID)
   if (action === 'debug') {
     if (!canDebug(i.memberPermissions)) return notice('管理者のみ利用できます。')
-    const member = i.options.getUser('member') ?? i.user
+    const member = i.options.getUser('member', true)
     const link = get(member.id)
     const debug = notice('未登録です。', 0x5268dc).setTitle('Resonite 同期診断')
       .addFields({ name:'Discord', value:member.username })
@@ -127,7 +127,11 @@ bot.on(Events.InteractionCreate, async i => {
   if (!commands.some(command => command.name === i.commandName)) return
   try {
     await i.deferReply({ flags: MessageFlags.Ephemeral })
-    if (i.commandName === 'list' || i.commandName === 'debug-list') {
+    if (i.commandName === 'debug' && !i.options.getUser('member')) {
+      await i.editReply(await renderList(i, 'debug-list', 1))
+      return
+    }
+    if (i.commandName === 'list') {
       const page = i.options.getInteger('page') ?? 1
       await i.editReply(await renderList(i, i.commandName, page))
       return
