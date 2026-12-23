@@ -89,3 +89,14 @@ test('registers list before removing the retired online slash command only', asy
   await registerCommands(manager as unknown as Parameters<typeof registerCommands>[0])
   assert.deepEqual(actions, [...commands.map(c=>c.name), 'delete:old'])
 })
+
+test('enable allows both options to be omitted and keeps pending approval guidance', async () => {
+  const enable = commands.find(c => c.name === 'enable')!.toJSON()
+  assert.ok(enable.options?.every(option => !option.required))
+  const lookup = async (id:string) => id === 'U-bot' ? 'Sender' : 'Alice'
+  const result = {res:'U-a', resumed:true}
+  const ok = await actionReply({...result, outcome:'mutual'},lookup,'U-bot')
+  assert.equal(ok.toJSON().description,'同期を再開しました。')
+  const pending = await actionReply({...result, outcome:'pending'},lookup,'U-bot')
+  assert.match(pending.toJSON().description!, /Sender.*承認/)
+})

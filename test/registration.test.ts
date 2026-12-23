@@ -135,3 +135,39 @@ test('disable during lookup cancels the original attempt even after another enab
   await second
   assert.deepEqual(sent, ['U-123'])
 })
+
+test('bare enable resumes only the caller’s saved account after a restart', async () => {
+  const db = new DatabaseSync(':memory:')
+  const original = registrations(db, async () => 'mutual', () => {})
+  await original.enable('a','U-Alice')
+  original.disable('a')
+  const requested: string[] = []
+  const resumed = registrations(db, async value => {
+    requested.push(value)
+    return 'mutual'
+  }, previous => assert.equal(previous?.enabled, 0))
+  assert.match(String(await resumed.enable('b', null, null)), /初回/)
+  await resumed.enable('a', 'U-other', 'Alice')
+  await resumed.enable('a', ' ')
+  assert.deepEqual(requested, [])
+  const result = await resumed.enable('a', null, null)
+  assert.ok(typeof result === 'object' && result.resumed && result.res === 'U-Alice')
+  assert.deepEqual(requested, ['U-Alice'])
+  assert.equal(resumed.get('a')?.enabled, 1)
+})
+
+test('failed or cancelled resume keeps the saved link disabled', async () => {
+  const db = new DatabaseSync(':memory:')
+  const original = registrations(db, async () => 'mutual', () => {})
+  await original.enable('a','U-Alice')
+  original.disable('a')
+  const blocked = registrations(db, async () => 'blocked', () => assert.fail())
+  await blocked.enable('a')
+  assert.equal(blocked.get('a')?.enabled, 0)
+  const retry = registrations(db, async () => 'mutual', () => {})
+  const pending = retry.enable('a')
+  retry.disable('a')
+  assert.match(String(await pending), /取り消し/)
+  assert.equal(retry.get('a')?.res, 'U-Alice')
+  assert.equal(retry.get('a')?.enabled, 0)
+})
