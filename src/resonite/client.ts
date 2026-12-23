@@ -91,8 +91,7 @@ export function createResoniteClient({ userId, token, log, onChange, history = n
         }
       }
       presence.setFriends(current)
-      // Reconnecting must not postpone an already scheduled sweep.
-      if (nextRefresh === 0 || sweep) nextRefresh = Date.now() + pollInterval
+      const pollStartedAt = Date.now()
       if (recovery) for (const id of enabled) presence.restoreOffline(id)
       for (const id of enabled) {
         if (epoch !== generation) return
@@ -115,6 +114,9 @@ export function createResoniteClient({ userId, token, log, onChange, history = n
           throw error
         } finally { clearTimeout(timer) }
       }
+      // Keep the sweep due if even the last request lost its connection.
+      if (epoch !== generation || interrupted) return
+      if (nextRefresh === 0 || sweep) nextRefresh = pollStartedAt + pollInterval
       failures = 0
     } catch {
       if (generation !== epoch) return

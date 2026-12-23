@@ -368,3 +368,41 @@ test('a due sweep includes saved offline friends on reconnect and loop recovery'
   await client.refresh(ids)
   assert.deepEqual(calls, ids)
 })
+
+test('an interrupted sweep retries saved offline friends on the next connection', async t => {
+  let now = 0
+  let disconnect!: () => void
+  const ids = ['U-a', 'U-b']
+  const calls: string[] = []
+  const hub = {
+    on() {}, onclose(fn: typeof disconnect) { disconnect = fn },
+    async start() {}, async stop() {},
+    async invoke(method: string, id: string) {
+      assert.equal(method, 'RequestStatus')
+      calls.push(id)
+      if (now === 600000 && id === 'U-a') throw Error('request failed')
+      if (now === 1206000 && id === 'U-b') disconnect()
+    }
+  }
+  t.mock.method(Date, 'now', () => now)
+  t.mock.method(HubConnectionBuilder.prototype, 'build', () => hub)
+  t.mock.method(globalThis, 'fetch', async (_url: string, init: RequestInit) =>
+    init.method === 'PATCH' ? new Response(null, {status:204}) :
+      Response.json(ids.map(id => ({id,contactStatus:'Accepted',isAccepted:true}))))
+  const history = new Map<string, 'online' | 'offline'>([['U-a','online'], ['U-b','offline']])
+  const client = createResoniteClient({...options, history})
+  t.after(() => client.stop())
+  async function check(time: number, expected: string[]) {
+    now = time
+    await client.refresh(ids)
+    assert.deepEqual(calls.splice(0), expected, 'refresh at ' + time)
+  }
+  await check(0, ['U-a'])
+  await check(600000, ['U-a']) // First request aborts the sweep before U-b.
+  await check(604000, []) // Retry backoff
+  await check(606000, ids)
+  await check(608000, [])
+  await check(1206000, ids) // Lost connection during the last invocation
+  await check(1208000, ids)
+  await check(1210000, [])
+})
