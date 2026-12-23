@@ -126,6 +126,7 @@ test('long names and IDs fit the embed without injecting mentions or extra lines
   source.res.contactName = () => '<@123>\n' + '*'.repeat(300)
   for (const l of source.links) l.res += 'a'.repeat(1000)
   const embed = debugListReply(owner,1,admin,source).embeds[0]
+  assert.ok(embed.toJSON().footer?.text.includes('/debug member:@対象者'))
   assert.ok(embed.length <= 6000)
   for (const field of embed.toJSON().fields!) {
     assert.ok(field.value.length <= 1024)
