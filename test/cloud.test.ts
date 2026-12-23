@@ -329,3 +329,42 @@ test('restart and reconnect defer offline users, while re-enable polls only the 
   await tick()
   assert.deepEqual(calls, ids)
 })
+
+test('a due sweep includes saved offline friends on reconnect and loop recovery', async t => {
+  let now = 100000
+  let disconnect!: () => void
+  const calls: string[] = []
+  const ids = ['U-a', 'U-b']
+  const hub = {
+    on() {}, onclose(fn: typeof disconnect) { disconnect = fn },
+    async start() {}, async stop() {},
+    async invoke(method: string, id: string) {
+      assert.equal(method, 'RequestStatus')
+      calls.push(id)
+    }
+  }
+  t.mock.method(Date, 'now', () => now)
+  t.mock.method(HubConnectionBuilder.prototype, 'build', () => hub)
+  t.mock.method(globalThis, 'fetch', async (_url: string, init: RequestInit) =>
+    init.method === 'PATCH' ? new Response(null, {status:204}) :
+      Response.json(ids.map(id => ({id,contactStatus:'Accepted',isAccepted:true}))))
+  const history = new Map<string, 'online' | 'offline'>([['U-a','online'], ['U-b','offline']])
+  const client = createResoniteClient({...options, history})
+  t.after(() => client.stop())
+  await client.refresh(ids)
+  assert.deepEqual(calls.splice(0), ['U-a'])
+  now += 599999
+  disconnect()
+  await client.refresh(ids)
+  assert.deepEqual(calls.splice(0), ['U-a'])
+  now++
+  disconnect()
+  await client.refresh(ids)
+  assert.deepEqual(calls.splice(0), ids)
+  await client.refresh(ids)
+  assert.deepEqual(calls, [])
+  now += 600001
+  client.interrupt()
+  await client.refresh(ids)
+  assert.deepEqual(calls, ids)
+})

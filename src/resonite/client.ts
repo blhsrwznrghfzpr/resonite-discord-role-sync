@@ -66,7 +66,7 @@ export function createResoniteClient({ userId, token, log, onChange, history = n
     if (presence.watch(ids)) contactsChanged = true
     const now = Date.now()
     const recovery = !connected || interrupted
-    const sweep = now >= nextRefresh
+    const sweep = nextRefresh !== 0 && now >= nextRefresh
     if (pending || now < nextStart || (!recovery && !sweep && !contactsChanged)) return
     pending = true
     const epoch = generation
@@ -92,12 +92,12 @@ export function createResoniteClient({ userId, token, log, onChange, history = n
       }
       presence.setFriends(current)
       // Reconnecting must not postpone an already scheduled sweep.
-      if (sweep) nextRefresh = Date.now() + pollInterval
+      if (nextRefresh === 0 || sweep) nextRefresh = Date.now() + pollInterval
       if (recovery) for (const id of enabled) presence.restoreOffline(id)
       for (const id of enabled) {
         if (epoch !== generation) return
         // Adding a member must not poll everyone again or postpone the next sweep.
-        if (recovery && presence.getPresence(id).state === 'offline') continue
+        if (recovery && !sweep && presence.getPresence(id).state === 'offline') continue
         const complete = presence.startRequest(id, recovery || sweep)
         if (!complete) continue
         let timer: ReturnType<typeof setTimeout> | undefined
