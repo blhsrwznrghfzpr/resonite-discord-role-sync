@@ -2,7 +2,7 @@ import { ApplicationCommandType, PermissionFlagsBits, SlashCommandBuilder, type 
 
 export const commands = [
   new SlashCommandBuilder().setName('enable')
-    .setDescription('サーバー内でのResonite名・Discordとの紐付け・状態の公開・監査ログ・フレンド申請または承認に同意して同期を開始')
+    .setDescription('サーバー内でのResonite名・Discordとの紐付け・状態の公開・監査ログ・フレンド申請または承認に同意して同期を開始（引数なしで再開）')
     .addStringOption(o => o.setName('username').setDescription('自分のResoniteユーザー名（完全一致、idとは併用不可）'))
     .addStringOption(o => o.setName('id').setDescription('自分のResoniteユーザーID（U-から始まるID、usernameとは併用不可）')),
   new SlashCommandBuilder().setName('list').setDescription('同期中のResoniteユーザーとDiscordメンバーの対応、オンライン状態を表示')

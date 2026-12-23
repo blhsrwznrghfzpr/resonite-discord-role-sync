@@ -16,8 +16,8 @@ export function registrations(db: DatabaseSync, request: RequestFriend,
   const pending = new Map<string, symbol>()
   const reserved = new Set<string>()
 
-  async function enable(id: string, input: string | null, username: string | null = null) {
-    if ((input === null) === (username === null)) return registrationHelp
+  async function enable(id: string, input: string | null = null, username: string | null = null) {
+    if (input !== null && username !== null) return registrationHelp
     const busy = '処理中です。少しお待ちください。'
     if (pending.has(id)) return busy
     const attempt = Symbol()
@@ -25,7 +25,10 @@ export function registrations(db: DatabaseSync, request: RequestFriend,
     const active = () => pending.get(id) === attempt
     let reservation: string | undefined
     try {
-      let value = input?.trim()
+      const previous = get(id)
+      const resume = input === null && username === null
+      if (resume && !previous) return '初回は /enable にユーザー名かIDを指定してください。'
+      let value = resume ? previous?.res : input?.trim()
       if (username !== null) {
         try {
           value = await resolveUsername(username.trim())
@@ -37,7 +40,6 @@ export function registrations(db: DatabaseSync, request: RequestFriend,
       }
       if (!value || !uid.safeParse(value).success) return registrationHelp
       if (reserved.has(value)) return busy
-      const previous = get(id)
       if (previous?.enabled && previous.res !== value) {
         return '別のアカウントで同期中です。先に /disable を実行してください。'
       }
@@ -51,7 +53,7 @@ export function registrations(db: DatabaseSync, request: RequestFriend,
       if (result === 'unknown') return '申請結果が不明です。1分後に /enable をお試しください。'
       save.run(id, value)
       if (!previous?.enabled) changed(previous)
-      return { res: value, username: username?.trim(), outcome: result }
+      return { res: value, username: username?.trim(), outcome: result, resumed: resume && !previous?.enabled }
     } finally {
       if (active()) pending.delete(id)
       if (reservation) reserved.delete(reservation)

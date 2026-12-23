@@ -26,6 +26,7 @@ type Result = string | {
   res: string
   outcome: 'sent' | 'pending' | 'accepted' | 'mutual' | 'disabled'
   username?: string
+  resumed?: boolean
 }
 
 export async function actionReply(result: Result, lookup: (id: string) => Promise<string>, botId: string) {
@@ -35,7 +36,8 @@ export async function actionReply(result: Result, lookup: (id: string) => Promis
     displayName(result.res, lookup, result.username),
     needsApproval ? displayName(botId, lookup, undefined, '') : undefined
   ])
-  let message = result.outcome === 'disabled' ? '同期を停止しました。' : '同期を有効にしました。'
+  let message = result.outcome === 'disabled' ? '同期を停止しました。' :
+    result.resumed ? '同期を再開しました。' : '同期を有効にしました。'
   if (needsApproval) {
     message = sender ? 'Resonite で **' + sender + '** からのフレンド申請を承認してください。'
       : '申請元の名前を取得できません。後で /enable をお試しください。'
