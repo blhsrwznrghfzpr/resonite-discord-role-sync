@@ -42,7 +42,7 @@ test('rejected sessions back off', async t => {
 test('new request sends only once, verifies ID and respects cancellation',async t => {
   const sent: Record<string,unknown>[] = []
   t.mock.method(globalThis,'fetch',async (url:string) => Response.json(url.endsWith('/contacts') ? [] : {username:'Alice'}))
-  const request = friendRequests('U-bot',{},async data => {sent.push(data); return true})
+  const request = friendRequests('U-bot',{},async data => {sent.push(data); return true},()=>undefined)
   assert.equal(await request('U-bot',active),'blocked')
   assert.equal(await request('U-alice',()=>false),'cancelled')
   assert.deepEqual(await Promise.all([request('U-alice',active),request('U-alice',active)]),['sent','busy'])
@@ -56,8 +56,8 @@ test('existing relationships and incoming requests', async t => {
   let calls = 0
   let contactStatus = 'Accepted'
   let isAccepted = false
-  t.mock.method(globalThis,'fetch',async () => Response.json([{id:'U-a',contactStatus,isAccepted,contactUsername:'Alice'}]))
-  const request = friendRequests('U-bot',{},async () => { calls++; return true })
+  const request = friendRequests('U-bot',{},async () => { calls++; return true },
+    id => ({id,contactStatus,isAccepted,contactUsername:'Alice'}))
   assert.equal(await request('U-a',active),'pending')
   isAccepted = true
   assert.equal(await request('U-a',active),'mutual')
@@ -68,9 +68,10 @@ test('existing relationships and incoming requests', async t => {
 })
 test('failed lookup or rejected update never reports success', async t => {
   let unavailable = true
-  t.mock.method(globalThis,'fetch',async () => unavailable ? new Response(null,{status:500}) :
-    Response.json([{id:'U-a',contactStatus:'Requested',isAccepted:true,contactUsername:'Alice'}]))
-  const request = friendRequests('U-bot',{},async () => false)
+  const request = friendRequests('U-bot',{},async () => false, id => {
+    if (unavailable) throw Error('unavailable')
+    return {id,contactStatus:'Requested',isAccepted:true,contactUsername:'Alice'}
+  })
   assert.equal(await request('U-a',active),'unknown')
   unavailable = false
   assert.equal(await request('U-a',active),'unknown')

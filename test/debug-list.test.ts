@@ -21,9 +21,7 @@ function fixture(count: number) {
       getDiagnostics: (id: string) => diagnostics.get(id) ?? {},
       contactName: (id: string) => 'User' + id.slice(2)
     },
-    memberChecks: new Map(links.map(l => [l.discord,Date.now()])),
-    unknown: new Map<string,number>(),
-    syncedAt: new Map<string,number>()
+    syncedAt: new Map(links.map(l => [l.discord,Date.now()]))
   }
 }
 
@@ -38,7 +36,7 @@ test('checks administrator permission before reading any registrations, includin
   }
 })
 
-test('diagnoses cached decisions, causes and timestamps without changing the hold timers', t => {
+test('diagnoses cached decisions, causes and timestamps from the local cache', t => {
   t.mock.method(Date, 'now', () => 1000000)
   const source = fixture(7)
   source.states.set('U-2', {mutual:true,state:'offline'})
@@ -48,30 +46,25 @@ test('diagnoses cached decisions, causes and timestamps without changing the hol
   source.states.set('U-5', {mutual:undefined,state:undefined})
   source.diagnostics.set('U-5', {reason:'disconnected'})
   source.states.set('U-6', {mutual:true,state:undefined})
-  source.diagnostics.set('U-6', {reason:'expired'})
+  source.diagnostics.set('U-6', {reason:'silent'})
   source.states.set('U-7', {mutual:true,state:undefined})
-  source.unknown.set('5', 1001000)
-  source.unknown.set('6', 1000000)
   source.diagnostics.set('U-1', {requestedAt:1000, receivedAt:2000})
   source.syncedAt.set('1', 3000)
-  const before = new Map(source.unknown)
   const view = debugListReply(owner,1,admin,source)
-  assert.deepEqual(source.unknown, before)
   assert.deepEqual(view.allowedMentions.parse, [])
   const embed = view.embeds[0].toJSON()
-  assert.match(embed.description!, /登録 7人.*hold 2人.*clear 1人/)
+  assert.match(embed.description!, /登録 7人.*hold 3人/)
   assert.match(embed.description!, /オンライン 1人.*オフライン 2人（推定 1人）/)
   assert.match(embed.description!, /相互フレンド未成立 1人.*同期停止中 0人/)
   const rows = embed.fields!
-  assert.match(rows[0].name,/clear/)
-  assert.match(rows[0].value,/保持期限切れ/)
-  assert.match(rows[1].name,/hold/)
-  assert.match(rows[1].value,/切断後.*解除予定 <t:1001:R>/)
+  assert.match(rows[0].name,/hold/)
+  assert.match(rows[0].value,/切断後/)
+  assert.match(rows[1].value,/初回応答なし/)
   assert.match(rows[2].value,/通知待ち/)
   assert.match(rows[3].name,/相互フレンド未成立/)
   assert.doesNotMatch(rows[3].value,/状態要求/)
   assert.match(rows[4].name,/オフライン（推定）/)
-  assert.match(rows[4].value,/<t:800:R>.*未受信.*未確認/)
+  assert.match(rows[4].value,/<t:800:R>.*未受信.*<t:1000:R>/)
   assert.match(rows[5].name,/オンライン/)
   assert.match(rows[5].value,/<@1>.*User1.*U-1/)
   assert.match(rows[5].value,/<t:1:R>.*<t:2:R>.*<t:3:R>/)
@@ -82,12 +75,12 @@ test('diagnoses cached decisions, causes and timestamps without changing the hol
 test('disabled and unchecked members do not disclose cached names or Resonite IDs', () => {
   const source = fixture(3)
   source.links[0].enabled = 0
-  source.memberChecks.delete('2')
-  source.memberChecks.set('3',Date.now() - 180001)
+  source.syncedAt.delete('2')
+  source.syncedAt.set('3',0)
   source.res.contactName = () => { throw Error('unexpected name read') }
   const fields = debugListReply(owner,1,admin,source).embeds[0].toJSON().fields!
-  assert.match(fields[0].value, /在籍未確認/)
-  assert.match(fields[1].value, /在籍未確認/)
+  assert.match(fields[0].value, /反映未確認/)
+  assert.match(fields[1].value, /反映未確認/)
   assert.match(fields[2].name, /同期停止中/)
   assert.equal(fields[2].value, '<@1>')
   assert.doesNotMatch(JSON.stringify(fields),/U-|User/)

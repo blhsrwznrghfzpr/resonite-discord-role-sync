@@ -51,6 +51,9 @@ test('reconnect polls enabled mutual friends immediately and ignores unrelated u
   const client = createResoniteClient(options)
   t.after(() => client.stop())
   await client.refresh(['U-a','U-c'])
+  assert.deepEqual(calls,[])
+  now += 30000
+  await client.refresh(['U-a','U-c'])
   assert.equal(client.contactName('U-a'), 'Alice')
   assert.equal(client.contactName('U-b'), undefined)
   assert.deepEqual(calls,[['RequestStatus','U-a',true]])
@@ -62,8 +65,11 @@ test('reconnect polls enabled mutual friends immediately and ignores unrelated u
   assert.deepEqual(client.getPresence('U-b'),{mutual:true,state:undefined})
   assert.deepEqual(client.getPresence('U-c'),{mutual:false,state:undefined})
   disconnect()
-  assert.deepEqual(client.getPresence('U-a'),{mutual:undefined,state:undefined})
+  assert.deepEqual(client.getPresence('U-a'),{mutual:undefined,state:'online'})
   assert.equal(client.getDiagnostics('U-a').reason, 'disconnected')
+  now += 30000
+  await client.refresh(['U-a'])
+  now += 30000
   await client.refresh(['U-a'])
   assert.equal(calls.length,2)
   emit({userId:'U-a',onlineStatus:'Offline'})
@@ -84,75 +90,12 @@ test('reconnect polls enabled mutual friends immediately and ignores unrelated u
   await client.refresh(['U-a'])
   emit({userId:'U-a',onlineStatus:'Online'})
   friends = []
-  now += 600000
+  now += 1800000
   await client.refresh(['U-a'])
-  assert.deepEqual(client.getPresence('U-a'),{mutual:false,state:undefined})
+  assert.deepEqual(client.getPresence('U-a'),{mutual:true,state:'online'})
 })
 
-test('ten-minute sweeps, immediate push updates and no extra requests for existing members', async t => {
-  let now = 0
-  let reads = 0
-  let dirty = false
-  let emit!: (status: unknown) => void
-  const calls: string[] = []
-  const hub = {
-    on(_key: string, fn: typeof emit) { emit = fn },
-    onclose() {}, async start() {}, async stop() {},
-    async invoke(method: string, id: string) {
-      assert.equal(method, 'RequestStatus')
-      calls.push(id)
-      // The hub can deliver the event before the invocation completes.
-      emit({userId:id, onlineStatus:'Online'})
-    }
-  }
-  t.mock.method(Date, 'now', () => now)
-  t.mock.method(HubConnectionBuilder.prototype, 'build', () => hub)
-  t.mock.method(globalThis, 'fetch', async (_url: string, init: RequestInit) => {
-    if (init.method === 'PATCH') return new Response(null, {status:204})
-    reads++
-    return Response.json(['U-a','U-b'].map(id => ({id, contactStatus:'Accepted', isAccepted:true})))
-  })
-  const client = createResoniteClient({...options, onChange() { dirty = true }})
-  t.after(() => client.stop())
-  const ids = ['U-a']
-  await client.refresh(ids)
-  for (now = 2000; now < 600000; now += 2000) {
-    if (now === 300000) ids.push('U-b')
-    await client.refresh(ids)
-    if (now === 200000) {
-      dirty = false
-      emit({userId:'U-a', onlineStatus:'Away'})
-      assert.equal(client.getDiagnostics('U-a').receivedAt, now)
-      assert.equal(dirty, false)
-    }
-    if (now === 240000) {
-      dirty = false
-      emit({userId:'U-a',onlineStatus:'Offline'})
-      assert.ok(dirty)
-    }
-    if (now === 540000) emit({userId:'U-a',onlineStatus:'Busy'})
-    assert.equal(client.getPresence('U-a').state, now >= 240000 && now < 540000 ? 'offline' : 'online')
-    if (now < 300000) {
-      assert.equal(reads, 1)
-      assert.equal(calls.length, 1)
-    }
-  }
-  assert.equal(reads, 2)
-  assert.deepEqual(calls, ['U-a','U-b'])
-  await client.refresh(ids)
-  assert.equal(reads, 3)
-  assert.deepEqual(calls, ['U-a','U-b','U-a','U-b'])
-  now += 599999
-  await client.refresh(ids)
-  assert.equal(client.getPresence('U-a').state, 'online')
-  assert.equal(reads, 3)
-  now++
-  await client.refresh(ids)
-  assert.equal(reads, 4)
-  assert.deepEqual(calls, ['U-a','U-b','U-a','U-b','U-a','U-b'])
-})
-
-test('a silent successful poll triggers an offline role change, then login replaces it', async t => {
+test('a second silent successful poll triggers an offline role change, then login replaces it', async t => {
   let now = 0
   let dirty = false
   let emit!: (status: unknown) => void
@@ -169,16 +112,23 @@ test('a silent successful poll triggers an offline role change, then login repla
       Response.json([{id:link.res,contactStatus:'Accepted',isAccepted:true}]))
   const client = createResoniteClient({...options, onChange() { dirty = true }})
   t.after(() => client.stop())
-  const goal = () => target(link, client.getPresence(link.res), false)
+  const goal = () => target(link, client.getPresence(link.res))
+  await client.refresh([link.res])
+  now += 30000
   await client.refresh([link.res])
   assert.equal(goal(), 'hold')
   dirty = false
   now += 16000
   await client.refresh([link.res])
+  assert.equal(goal(),'hold')
+  now += 300000
+  await client.refresh([link.res])
+  now += 16000
+  await client.refresh([link.res])
   assert.ok(dirty)
-  assert.deepEqual(changes(goal(), new Set(), 'on', 'off'), [{id:'off',add:true}])
+  assert.equal(goal(),'offline')
   emit({userId:link.res,onlineStatus:'Online'})
-  assert.deepEqual(changes(goal(), new Set(['off']), 'on', 'off'), [{id:'off',add:false},{id:'on',add:true}])
+  assert.deepEqual(changes(goal(), 'on', 'off'), [{id:'off',add:false},{id:'on',add:true}])
 })
 
 test('a missing hub acknowledgement times out and cannot turn a failed poll into offline', async t => {
@@ -195,6 +145,8 @@ test('a missing hub acknowledgement times out and cannot turn a failed poll into
       Response.json([{id:'U-a',contactStatus:'Accepted',isAccepted:true}]))
   const client = createResoniteClient(options)
   t.after(() => client.stop())
+  await client.refresh(['U-a'])
+  t.mock.timers.tick(30000)
   const poll = client.refresh(['U-a'])
   await started
   t.mock.timers.tick(15000)
@@ -204,7 +156,7 @@ test('a missing hub acknowledgement times out and cannot turn a failed poll into
   assert.equal(client.takeMetrics().sendFailed, 1)
 })
 
-test('friend request checks consent and refreshes contacts on the next tick', async t => {
+test('friend request checks consent and uses cached contacts until the scheduled check', async t => {
   const updates: unknown[][] = []
   let reads = 0
   const hub = {
@@ -233,7 +185,9 @@ test('friend request checks consent and refreshes contacts on the next tick', as
   assert.equal(updates[0][0], 'UpdateContact')
   const before = reads
   await client.refresh(['U-a'])
-  assert.equal(reads, before + 1)
+  assert.equal(await client.requestFriend('U-a', () => true), 'pending')
+  assert.equal(reads, before)
+  assert.equal(updates.length,1)
 })
 
 test('stop cancels renewal and discards a late contacts response', async t => {
@@ -285,8 +239,9 @@ test('restart and reconnect defer offline users, while re-enable polls only the 
   const boot = () => createResoniteClient({...options, history:presenceStore(db)})
   let client = boot()
   t.after(async () => { await client.stop(); db.close() })
-  const links = registrations(db, client.requestFriend, previous => {
+  const links = registrations(db, client.requestFriend, (previous, activated) => {
     if (previous) client.forget(previous.res)
+    if (activated) client.activate(activated)
   })
   const tick = () => client.refresh(links.all().filter(l => l.enabled).map(l => l.res))
   await tick()
@@ -296,15 +251,26 @@ test('restart and reconnect defer offline users, while re-enable polls only the 
   emit({userId:'U-a',onlineStatus:'Busy'})
   emit({userId:'U-b',onlineStatus:'Invisible'})
   now += 16000
+  await tick()
+  now = 300000
+  await tick()
+  assert.deepEqual(calls.splice(0), ['U-c'])
+  now += 16000
   await tick() // U-c inferred offline
   await client.stop()
   client = boot()
-  const restarted = registrations(db, client.requestFriend, previous => {
+  const restarted = registrations(db, client.requestFriend, (previous, activated) => {
     if (previous) client.forget(previous.res)
+    if (activated) client.activate(activated)
   })
   await tick()
+  assert.deepEqual(calls,[])
+  now += 30000
+  await tick()
+  now += 30000
+  await tick()
   assert.deepEqual(calls.splice(0), ['U-a'])
-  assert.equal(client.getPresence('U-a').state, undefined)
+  assert.equal(client.getPresence('U-a').state, 'online')
   for (const id of ids.slice(1)) {
     assert.equal(client.getPresence(id).state, 'offline')
     assert.equal(client.getDiagnostics(id).requestedAt, undefined)
@@ -313,6 +279,8 @@ test('restart and reconnect defer offline users, while re-enable polls only the 
   emit({userId:'U-a',onlineStatus:'Online'})
   now += 350000
   disconnect()
+  await tick()
+  now += 30000
   await tick()
   assert.deepEqual(calls.splice(0), ['U-a'])
   restarted.disable('U-b')
@@ -324,85 +292,159 @@ test('restart and reconnect defer offline users, while re-enable polls only the 
   assert.equal(client.getPresence('U-c').state, 'online')
   client.interrupt()
   await tick()
-  assert.deepEqual(calls.splice(0), ['U-a','U-c'])
+  for (let i=0;i<3;i++) {
+    now += 30000
+    await tick()
+  }
+  assert.deepEqual(calls.splice(0).sort(), ['U-a','U-c'])
   now += 250000
   await tick()
-  assert.deepEqual(calls, ids)
+  // Recovery uses the first slot for U-a, so its silent retry is due now.
+  assert.deepEqual(calls, ['U-a'])
 })
 
-test('a due sweep includes saved offline friends on reconnect and loop recovery', async t => {
-  let now = 100000
+
+test('1000 friends share the contact and status interval across reconnects', async t => {
+  let now = 0, reads = 0
   let disconnect!: () => void
+  let emit!: (event: unknown) => void
+  const ids = Array.from({length:1000}, (_,i) => 'U-' + i)
   const calls: string[] = []
-  const ids = ['U-a', 'U-b']
   const hub = {
-    on() {}, onclose(fn: typeof disconnect) { disconnect = fn },
+    on(_key:string, cb:typeof emit) { emit = cb },
+    onclose(fn: typeof disconnect) { disconnect = fn },
     async start() {}, async stop() {},
-    async invoke(method: string, id: string) {
-      assert.equal(method, 'RequestStatus')
+    async invoke(method:string, id:string) {
+      assert.equal(method,'RequestStatus')
       calls.push(id)
+      emit({userId:id, onlineStatus:'Online'})
     }
   }
   t.mock.method(Date, 'now', () => now)
   t.mock.method(HubConnectionBuilder.prototype, 'build', () => hub)
-  t.mock.method(globalThis, 'fetch', async (_url: string, init: RequestInit) =>
-    init.method === 'PATCH' ? new Response(null, {status:204}) :
-      Response.json(ids.map(id => ({id,contactStatus:'Accepted',isAccepted:true}))))
-  const history = new Map<string, 'online' | 'offline'>([['U-a','online'], ['U-b','offline']])
-  const client = createResoniteClient({...options, history})
+  t.mock.method(globalThis,'fetch',async (url:string, init:RequestInit) => {
+    if (init.method === 'PATCH') return new Response(null,{status:204})
+    assert.ok(url.endsWith('/contacts'))
+    reads++
+    return Response.json(ids.map(id => ({id,contactStatus:'Accepted',isAccepted:true,contactUsername:'Member'})))
+  })
+  const client = createResoniteClient(options)
   t.after(() => client.stop())
   await client.refresh(ids)
-  assert.deepEqual(calls.splice(0), ['U-a'])
-  now += 599999
-  disconnect()
+  assert.equal(calls.length,0)
+  assert.equal(await client.getUsername(ids[0]),'Member')
+  assert.equal(reads,1)
+  now = 30000
   await client.refresh(ids)
-  assert.deepEqual(calls.splice(0), ['U-a'])
+  assert.equal(calls.length,1)
+  disconnect()
+  now = 59999
+  await client.refresh(ids)
+  assert.equal(reads,1)
   now++
-  disconnect()
   await client.refresh(ids)
-  assert.deepEqual(calls.splice(0), ids)
+  assert.equal(reads,1)
+  assert.equal(calls.length,2)
+  now = 90000
   await client.refresh(ids)
-  assert.deepEqual(calls, [])
-  now += 600001
-  client.interrupt()
+  assert.equal(calls.length,3)
+  emit({userId:ids[500], onlineStatus:'Offline'})
+  assert.equal(client.getPresence(ids[500]).state,'offline')
+  now = 1860000
   await client.refresh(ids)
-  assert.deepEqual(calls, ids)
+  assert.equal(reads,1)
+  assert.equal(calls.length,4)
 })
 
-test('an interrupted sweep retries saved offline friends on the next connection', async t => {
+test('100 members use identical automatic spacing across day and night, including contacts', async t => {
   let now = 0
-  let disconnect!: () => void
-  const ids = ['U-a', 'U-b']
-  const calls: string[] = []
+  const ids = Array.from({length:100},(_,i)=>'U-'+i)
+  const contacts = ids.map(id=>({id,contactStatus:'Accepted',isAccepted:true}))
+  const sent:number[]=[]
+  let emit!: (event:unknown)=>void
+  const reply = (userId:string) => emit({userId, onlineStatus:ids.indexOf(userId)<30?'Online':'Offline'})
+  const first = new Map<string,number>()
   const hub = {
-    on() {}, onclose(fn: typeof disconnect) { disconnect = fn },
-    async start() {}, async stop() {},
-    async invoke(method: string, id: string) {
-      assert.equal(method, 'RequestStatus')
-      calls.push(id)
-      if (now === 600000 && id === 'U-a') throw Error('request failed')
-      if (now === 1206000 && id === 'U-b') disconnect()
+    on(_key:string, cb:typeof emit) { emit=cb },
+    onclose(){}, async start(){}, async stop(){},
+    async invoke(method:string,id:string) {
+      assert.equal(method,'RequestStatus')
+      sent.push(now)
+      if (!first.has(id)) first.set(id,now)
+      reply(id)
     }
   }
-  t.mock.method(Date, 'now', () => now)
-  t.mock.method(HubConnectionBuilder.prototype, 'build', () => hub)
-  t.mock.method(globalThis, 'fetch', async (_url: string, init: RequestInit) =>
-    init.method === 'PATCH' ? new Response(null, {status:204}) :
-      Response.json(ids.map(id => ({id,contactStatus:'Accepted',isAccepted:true}))))
-  const history = new Map<string, 'online' | 'offline'>([['U-a','online'], ['U-b','offline']])
-  const client = createResoniteClient({...options, history})
-  t.after(() => client.stop())
-  async function check(time: number, expected: string[]) {
-    now = time
+  t.mock.method(Date,'now',()=>now)
+  t.mock.method(HubConnectionBuilder.prototype,'build',()=>hub)
+  t.mock.method(globalThis,'fetch',async (_url:string,init:RequestInit)=>{
+    if (init.method==='PATCH') return new Response(null,{status:204})
+    sent.push(now)
+    return Response.json(contacts)
+  })
+  const hour = 3600000
+  async function simulate(start:number) {
+    now = start
+    sent.length = 0
+    first.clear()
+    const client = createResoniteClient(options)
+    t.after(()=>client.stop())
     await client.refresh(ids)
-    assert.deepEqual(calls.splice(0), expected, 'refresh at ' + time)
+    ids.forEach(reply)
+    for (now=start+2000;now<start+2*hour;now+=2000) await client.refresh(ids)
+    assert.equal(first.size,100)
+    assert.ok(first.get(ids[0])! >= start+45*60000)
+    assert.ok(first.get(ids[30])! >= start+hour)
+    assert.ok(sent.every((at,i)=>!i || at-sent[i-1]>=30000))
+    return sent.map(at=>at-start)
   }
-  await check(0, ['U-a'])
-  await check(600000, ['U-a']) // First request aborts the sweep before U-b.
-  await check(604000, []) // Retry backoff
-  await check(606000, ids)
-  await check(608000, [])
-  await check(1206000, ids) // Lost connection during the last invocation
-  await check(1208000, ids)
-  await check(1210000, [])
+  const day = await simulate(0)
+  const night = await simulate(12*hour)
+  assert.deepEqual(night,day)
+})
+
+test('only enabled non-mutual members keep a shared 30-minute contact check alive', async t => {
+  let now = 0, reads = 0, sends = 0
+  let accepted = false
+  const interval = 30*60000
+  const hub = {
+    on() {}, onclose() {}, async start() {}, async stop() {},
+    async invoke(method:string) {
+      if (method === 'UpdateContact') sends++
+      return true
+    }
+  }
+  t.mock.method(Date,'now',()=>now)
+  t.mock.method(HubConnectionBuilder.prototype,'build',()=>hub)
+  t.mock.method(globalThis,'fetch',async (url:string,init:RequestInit)=>{
+    if (init.method === 'PATCH') return new Response(null,{status:204})
+    if (!url.endsWith('/contacts')) return Response.json({username:'Alice'})
+    reads++
+    return Response.json(accepted ? [{id:'U-a',contactStatus:'Accepted',isAccepted:true}] : [])
+  })
+  const client = createResoniteClient(options)
+  t.after(()=>client.stop())
+  await client.refresh([])
+  now += 3*interval
+  await client.refresh([])
+  assert.equal(await client.requestFriend('U-a',()=>true),'sent')
+  await client.refresh(['U-a','U-b'])
+  now += interval-1
+  client.interrupt()
+  await client.refresh(['U-a','U-b'])
+  assert.equal(await client.requestFriend('U-a',()=>true),'pending')
+  assert.equal(sends,1)
+  assert.equal(reads,1)
+  now++
+  await client.refresh(['U-a','U-b'])
+  assert.equal(reads,2)
+  accepted = true
+  now += interval
+  await client.refresh(['U-a','U-b'])
+  assert.equal(reads,3)
+  assert.equal(client.getPresence('U-a').mutual,true)
+  now += interval
+  await client.refresh(['U-a'])
+  now += interval
+  await client.refresh(['U-a'])
+  assert.equal(reads,3)
 })

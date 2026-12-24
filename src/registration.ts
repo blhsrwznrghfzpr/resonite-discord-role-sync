@@ -5,7 +5,7 @@ import { resolveUsername, uid, type RequestFriend } from './resonite/index.ts'
 export const registrationHelp = 'ユーザー名かIDを1つ指定してください。'
 
 export function registrations(db: DatabaseSync, request: RequestFriend,
-  changed: (previous?: Link) => void) {
+  changed: (previous?: Link, activated?: string) => void) {
   db.exec('CREATE TABLE IF NOT EXISTS links(discord TEXT PRIMARY KEY, res TEXT UNIQUE NOT NULL, enabled INTEGER NOT NULL DEFAULT 0)')
   const get = (id: string) => db.prepare('SELECT * FROM links WHERE discord=?').get(id) as Link | undefined
   const all = () => db.prepare('SELECT * FROM links').all() as Link[]
@@ -52,7 +52,7 @@ export function registrations(db: DatabaseSync, request: RequestFriend,
       if (result === 'busy' || result === 'cooldown') return '申請を確認中です。1分後に再度お試しください。'
       if (result === 'unknown') return '申請結果が不明です。1分後に /enable をお試しください。'
       save.run(id, value)
-      if (!previous?.enabled) changed(previous)
+      if (!previous?.enabled) changed(previous, value)
       return { res: value, username: username?.trim(), outcome: result, resumed: resume && !previous?.enabled }
     } finally {
       if (active()) pending.delete(id)

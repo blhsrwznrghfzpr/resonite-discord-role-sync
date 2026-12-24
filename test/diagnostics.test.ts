@@ -1,195 +1,113 @@
-import test from 'node:test'
+import { DatabaseSync } from 'node:sqlite'
+import { presenceStore } from '../src/presence-store.ts'
+import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { trackPresence } from '../src/resonite/presence.ts'
-import { target } from '../src/policy.ts'
-import { statusText } from '../src/status.ts'
 
-const link = { discord: '1', res: 'U-private', enabled: 1 }
-const id = link.res
+const id = 'U-1'
 function setup() {
-  const tracker = trackPresence(() => {})
-  tracker.watch([id])
-  tracker.setFriends(new Set([id]))
-  return tracker
+  const p = trackPresence(() => {})
+  p.watch([id])
+  p.setFriends(new Set([id]))
+  return p
 }
 
-function startPoll(tracker: ReturnType<typeof setup>) {
-  const complete = tracker.startRequest(id, true)
-  assert.ok(complete)
-  return complete
-}
-
-test('a missed refresh eventually expires a stale value without inferring logout', t => {
-  let now = 1000000
-  t.mock.method(Date, 'now', () => now)
-  const tracker = setup()
-  tracker.receive({userId:id, onlineStatus:'Online'})
-  now += 690000
-  tracker.watch([id])
-  assert.equal(tracker.getPresence(id).state, 'online')
-  now += 1
-  tracker.watch([id])
-  const expiry = now + 300000
-  const info = tracker.getDiagnostics(id)
-  assert.deepEqual(info, {requestedAt: undefined, receivedAt: 1000000, reason:'expired'})
-  assert.equal(target(link, tracker.getPresence(id), now >= expiry), 'hold')
-  const hold = statusText('hold', info, expiry)
-  assert.match(hold, /保持期限/)
-  assert.match(hold, /<t:1990:T>/)
-  assert.match(hold, /<t:1000:T>/)
-  assert.match(hold, /未送信/)
-  now = expiry
-  tracker.watch([id])
-  const goal = target(link, tracker.getPresence(id), now >= expiry)
-  assert.equal(goal, 'clear')
-  assert.match(statusText(goal, tracker.getDiagnostics(id)), /5分以上/)
-  assert.equal(tracker.takeMetrics().expired, 1)
-  tracker.receive({userId:id, onlineStatus:'Offline'})
-  assert.equal(tracker.getDiagnostics(id).reason, undefined)
-  assert.equal(tracker.getDiagnostics(id).receivedAt, now)
-  assert.equal(target(link, tracker.getPresence(id), true), 'offline')
+test('notifications persist through silence, invalid updates and disconnection', t => {
+  let now = 0
+  t.mock.method(Date,'now',()=>now)
+  const p = setup()
+  const task = p.nextRequest()!
+  p.receive({userId:id,onlineStatus:'Online'})
+  task.complete(true)
+  now += 3600000
+  p.watch([id])
+  p.receive({userId:id,onlineStatus:'unknown'})
+  p.receive({userId:id,onlineStatus:null})
+  assert.equal(p.getPresence(id).state,'online')
+  p.setFriends(undefined)
+  assert.equal(p.getDiagnostics(id).reason,'disconnected')
+  p.setFriends(new Set([id]))
+  assert.equal(p.getPresence(id).state,'online')
+  p.setFriends(new Set())
+  assert.equal(p.getPresence(id).state,undefined)
+  assert.equal(p.nextRequest(),undefined)
+  assert.deepEqual(p.takeMetrics(),{watched:1, sent:1,sendFailed:0,valid:1,unsupported:1,malformed:1})
 })
 
-test('a silent poll infers offline after a response window without fabricating a receipt', t => {
+test('push, interruption, failed request or withdrawal cancels pending inference', t => {
   let now = 0
-  t.mock.method(Date, 'now', () => now)
-  const tracker = setup()
-  startPoll(tracker)(true)
-  now += 14999
-  tracker.watch([id])
-  assert.equal(tracker.getPresence(id).state, undefined)
-  now++
-  tracker.watch([id])
-  assert.equal(target(link, tracker.getPresence(id), true), 'offline')
-  const info = tracker.getDiagnostics(id)
-  assert.equal(info.receivedAt, undefined)
-  assert.match(statusText('offline', info), /推定/)
-  assert.equal(tracker.takeMetrics().valid, 0)
-  for (let i = 0; i < 10; i++) {
-    now += 600000
-    tracker.watch([id])
-    startPoll(tracker)(true)
-    assert.equal(tracker.getPresence(id).state, 'offline')
-  }
-  tracker.receive({userId:id, onlineStatus:'Online'})
-  assert.equal(tracker.getPresence(id).state, 'online')
-  assert.equal(tracker.getDiagnostics(id).reason, undefined)
-})
-
-test('only the next acknowledged silent poll replaces a cached notification with inferred offline', t => {
-  let now = 0
-  t.mock.method(Date, 'now', () => now)
-  for (const status of ['Online', 'Offline']) {
-    const tracker = setup()
-    tracker.receive({userId:id, onlineStatus:status})
-    const receivedAt = now
-    for (let i = 0; i < 10; i++) {
-      now += 60000
-      tracker.watch([id])
-      assert.equal(tracker.getPresence(id).state, status.toLowerCase())
-    }
-    startPoll(tracker)(true)
-    now += 14999
-    tracker.watch([id])
-    assert.equal(tracker.getPresence(id).state, status.toLowerCase())
-    now++
-    tracker.watch([id])
-    assert.equal(tracker.getPresence(id).state, 'offline')
-    assert.equal(tracker.getDiagnostics(id).reason, 'inferredOffline')
-    assert.equal(tracker.getDiagnostics(id).receivedAt, receivedAt)
-    assert.equal(tracker.takeMetrics().expired, 0)
-    tracker.setFriends(new Set())
-    assert.equal(target(link, tracker.getPresence(id), false), 'clear')
-    assert.equal(tracker.getDiagnostics(id).reason, undefined)
-  }
-})
-
-test('a notification or lost consent cancels the inference even during an in-flight poll', t => {
-  let now = 0
-  t.mock.method(Date, 'now', () => now)
-  for (const action of ['beforeAck', 'afterAck', 'malformed', 'unsupported', 'removed', 'forgotten']) {
-    const tracker = setup()
-    const complete = startPoll(tracker)
-    if (action === 'beforeAck') tracker.receive({userId:id, onlineStatus:'Online'})
-    if (action === 'malformed') tracker.receive({userId:id, onlineStatus:null})
-    if (action === 'removed') tracker.setFriends(new Set())
-    if (action === 'forgotten') {
-      tracker.forget(id)
-      tracker.watch([id])
-    }
-    complete(true)
-    now += 14000
-    if (action === 'afterAck') tracker.receive({userId:id, onlineStatus:'Away'})
-    if (action === 'unsupported') tracker.receive({userId:id, onlineStatus:'unknown'})
-    now += 5000
-    tracker.watch([id])
-    const expected = action === 'beforeAck' || action === 'afterAck' ? 'online' : undefined
-    assert.equal(tracker.getPresence(id).state, expected, action)
-    if (action === 'removed' || action === 'forgotten') {
-      assert.equal(tracker.getDiagnostics(id).requestedAt, undefined)
-    }
-  }
-})
-
-test('interruptions and unrecognized events invalidate inferred presence', t => {
-  let now = 0
-  t.mock.method(Date, 'now', () => now)
-  for (const interruption of ['disconnect','failed','gap','unsupported','malformed','forget']) {
-    const tracker = setup()
-    startPoll(tracker)(true)
+  t.mock.method(Date,'now',()=>now)
+  for (const action of ['push','disconnect','failed','forget','malformed','removed']) {
+    const p = setup()
+    p.nextRequest()!.complete(true)
+    now += 15000
+    p.watch([id])
+    assert.equal(p.getDiagnostics(id).reason,'silent')
+    now += 285000
+    const second = p.nextRequest()!
+    if (action === 'push') p.receive({userId:id,onlineStatus:'Online'})
+    if (action === 'disconnect') p.setFriends(undefined)
+    if (action === 'forget') p.forget(id)
+    if (action === 'malformed') p.receive({userId:id,onlineStatus:null})
+    if (action === 'removed') p.setFriends(new Set())
+    second.complete(action !== 'failed')
     now += 16000
-    tracker.watch([id])
-    assert.equal(tracker.getPresence(id).state, 'offline')
-    switch (interruption) {
-      case 'disconnect': tracker.setFriends(undefined); break
-      case 'failed': startPoll(tracker)(false); break
-      case 'gap': now += 690000; break
-      case 'unsupported': tracker.receive({userId:id, onlineStatus:'unknown'}); break
-      case 'malformed': tracker.receive({userId:id, onlineStatus:null}); break
-      case 'forget': tracker.watch([]); break
-    }
-    tracker.watch([id])
-    assert.equal(tracker.getPresence(id).state, undefined, interruption)
-    tracker.setFriends(new Set([id]))
-    now += 60000
-    tracker.watch([id])
-    assert.equal(tracker.getPresence(id).state, undefined, interruption)
+    p.watch([id])
+    assert.notEqual(p.getPresence(id).state,'offline')
   }
 })
 
-test('diagnostics count only expected fields and do not expose payloads or identifiers', () => {
-  const tracker = setup()
-  startPoll(tracker)(true)
-  startPoll(tracker)(false)
-  tracker.receive({userId:id, onlineStatus:'Away', sessions:['private']})
-  const last = tracker.getDiagnostics(id).receivedAt
-  tracker.receive({userId:'U-other', onlineStatus:'Online'})
-  tracker.receive({userId:id, onlineStatus:42})
-  tracker.receive({userId:id, onlineStatus:'private unknown status'})
-  assert.equal(tracker.getDiagnostics(id).receivedAt, last)
-  assert.equal(tracker.getPresence(id).state, undefined)
-  const text = statusText('hold', tracker.getDiagnostics(id))
-  assert.match(text, /判定できない/)
-  assert.doesNotMatch(text, /private/)
-  assert.deepEqual(tracker.takeMetrics(),
-    {watched:1, sent:1, sendFailed:1, valid:1, unsupported:1, malformed:1, expired:0})
-  assert.deepEqual(tracker.takeMetrics(),
-    {watched:1, sent:0, sendFailed:0, valid:0, unsupported:0, malformed:0, expired:0})
+test('fixed elapsed intervals and earliest deadline are independent of local time or roster size', t => {
+  let now = 0
+  t.mock.method(Date,'now',()=>now)
+  const ids = ['U-1','U-2']
+  const p = trackPresence(()=>{})
+  p.watch(ids)
+  p.setFriends(new Set(ids))
+  p.receive({userId:ids[0],onlineStatus:'Offline'})
+  p.receive({userId:ids[1],onlineStatus:'Online'})
+  now = 45*60000-1
+  assert.equal(p.nextRequest(),undefined)
+  now++
+  assert.equal(p.nextRequest()?.id,ids[1])
+  p.receive({userId:ids[1],onlineStatus:'Online'})
+  now = 60*60000-1
+  assert.equal(p.nextRequest(),undefined)
+  now++
+  assert.equal(p.nextRequest()?.id,ids[0])
+  p.receive({userId:ids[0],onlineStatus:'Offline'})
+  now = 121*60000
+  assert.equal(p.nextRequest()?.id,ids[1])
 })
 
-test('disconnect preserves the timestamp for diagnosis, removal erases it', () => {
-  const tracker = setup()
-  assert.match(statusText('hold', tracker.getDiagnostics(id)), /未受信/)
-  startPoll(tracker)(true)
-  tracker.receive({userId:id, onlineStatus:'Busy'})
-  tracker.setFriends(undefined)
-  assert.match(statusText('hold', tracker.getDiagnostics(id)), /途切れ/)
-  assert.ok(tracker.getDiagnostics(id).receivedAt)
-  tracker.setFriends(new Set())
-  assert.equal(tracker.getDiagnostics(id).receivedAt, undefined)
-  assert.equal(tracker.getDiagnostics(id).requestedAt, undefined)
-  tracker.setFriends(new Set([id]))
-  tracker.receive({userId:id, onlineStatus:'Busy'})
-  tracker.watch([])
-  assert.equal(tracker.getDiagnostics(id).receivedAt, undefined)
+test('failed automatic calls consume 30 seconds while activation and push bypass the persisted interval', t => {
+  let now = 0
+  t.mock.method(Date,'now',()=>now)
+  const db = new DatabaseSync(':memory:')
+  t.after(()=>db.close())
+  const ids = Array.from({length:14},(_,i)=>'U-'+i)
+  function boot() {
+    const tracker = trackPresence(()=>{},presenceStore(db))
+    tracker.watch(ids)
+    tracker.setFriends(new Set(ids))
+    return tracker
+  }
+  let p = boot()
+  p.nextRequest()!.complete(false)
+  p = boot()
+  assert.equal(p.nextRequest(),undefined)
+  now = 15000
+  for (const userId of ids.slice(6)) {
+    p.activate(userId)
+    const task = p.nextRequest()!
+    assert.equal(task.id,userId)
+    task.complete(true)
+    p.receive({userId,onlineStatus:'Online'})
+    assert.equal(p.getPresence(userId).state,'online')
+  }
+  now = 29999
+  assert.equal(p.nextRequest(),undefined)
+  now++
+  p.nextRequest()!.complete(true)
+  assert.equal(p.nextRequest(),undefined)
 })
