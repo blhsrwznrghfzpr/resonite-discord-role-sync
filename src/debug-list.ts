@@ -5,6 +5,7 @@ import { canDebug, notice } from './replies.ts'
 import type { PresenceDiagnostics, ResoniteClient } from './resonite/index.ts'
 
 type DebugSource = {
+  summary?: (now:number) => string
   all: () => Link[]
   res: Pick<ResoniteClient, 'getPresence' | 'getDiagnostics' | 'contactName'>
   syncedAt: ReadonlyMap<string, number>
@@ -82,7 +83,7 @@ export function debugListReply(owner: string, page: number, permissions: Paramet
     '相互フレンド未成立 ' + totals.pending + '人　同期停止中 ' + totals.disabled + '人'
   ]
   const embed = new EmbedBuilder().setColor(0x5268dc).setTitle('Resonite 同期診断一覧')
-    .setDescription(rows.length ? summary.join('\n') : '登録者はいません。')
+    .setDescription([rows.length ? summary.join('\n') : '登録者はいません。', source.summary?.(now)].filter(Boolean).join('\n\n'))
     .setFooter({text:current + ' / ' + pages + ' ページ ・ 詳細は /debug member:@対象者'})
     .setTimestamp(now)
   for (const { link, state } of visible) embed.addFields(field(link, state, source, now))

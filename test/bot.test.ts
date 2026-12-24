@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { Client, Collection, Events } from 'discord.js'
+import { Client, Collection, Events, PermissionsBitField, PermissionFlagsBits } from 'discord.js'
 import { HubConnectionBuilder } from '@microsoft/signalr'
 
 test('bot command and push path writes only the two roles with no member reads', async t => {
@@ -49,14 +49,20 @@ test('bot command and push path writes only the two roles with no member reads',
   async function tick() { t.mock.timers.tick(2000); await settle() }
   async function command(commandName:string,id?:string) {
     let replied = false
+    let description = ''
     dispatch(Events.InteractionCreate,{
       guildId:guild.id, user:{id:'222'}, commandName,
       isButton:()=>false,isChatInputCommand:()=>true,
-      options:{getInteger:()=>null,getString:(key:string)=>key==='id'?id??null:null},
-      async deferReply(){},async editReply(){replied=true}
+      memberPermissions:new PermissionsBitField(PermissionFlagsBits.Administrator),
+      options:{getUser:()=>null,getInteger:()=>null,getString:(key:string)=>key==='id'?id??null:null},
+      async deferReply(){},async editReply(msg:{embeds:{toJSON():{description?:string}}[]}){
+        description = msg.embeds[0].toJSON().description ?? ''
+        replied=true
+      }
     })
     await settle()
     assert.ok(replied)
+    return description
   }
   dispatch(Events.ClientReady,bot)
   await settle()
@@ -92,6 +98,13 @@ test('bot command and push path writes only the two roles with no member reads',
     await command('enable')
     await tick()
   }
+  assert.equal(polls,8)
+  const requests = reads
+  const debug = await command('debug')
+  assert.match(debug,/自動照会待ち/)
+  assert.match(debug,/有効化 8/)
+  assert.ok(debug.includes('連絡先 '+requests+' / その他 1'))
+  assert.equal(reads,requests)
   assert.equal(polls,8)
   await bot.destroy()
 })

@@ -1,3 +1,4 @@
+import type { Metrics } from '../metrics.ts'
 import { fetchUsername } from './users.ts'
 import { HubConnectionBuilder, HttpTransportType, LogLevel } from '@microsoft/signalr'
 import { api, authorization } from './api.ts'
@@ -11,13 +12,14 @@ type ClientOptions = {
   token: string
   history?: LastPresence
   names?: Pick<Map<string,string>, 'get'> & {set(id:string, name:string):void}
+  metrics?: Metrics
   log: Logger
   onChange: () => void
 }
 
 export type ResoniteClient = ReturnType<typeof createResoniteClient>
 
-export function createResoniteClient({ userId, token, log, onChange, history = new Map(), names = new Map() }: ClientOptions) {
+export function createResoniteClient({ userId, token, log, metrics, onChange, history = new Map(), names = new Map() }: ClientOptions) {
   uid.parse(userId)
   if (!token) throw Error('Missing Resonite session token')
   const headers = authorization(userId, token)
@@ -29,14 +31,17 @@ export function createResoniteClient({ userId, token, log, onChange, history = n
   function readContacts() {
     return reading ??= fetchContacts(userId, headers, log).finally(() => { reading = undefined })
   }
-  const request = friendRequests(userId, headers, payload => hub.invoke('UpdateContact', payload), readContacts)
+  const request = friendRequests(userId, headers, payload => {
+    metrics?.count('other')
+    return hub.invoke('UpdateContact', payload)
+  }, readContacts)
 
   async function getUsername(id: string) {
     const name = names.get(id) ?? await fetchUsername(id, headers, 3000)
     names.set(id, name)
     return name
   }
-  const presence = trackPresence(onChange, history)
+  const presence = trackPresence(onChange, history, metrics)
   const renew = sessionKeeper(userId, token, log)
   void renew()
   const renewal = setInterval(renew, 60000).unref()
@@ -162,5 +167,5 @@ export function createResoniteClient({ userId, token, log, onChange, history = n
   return { refresh, interrupt, activate:presence.activate, requestFriend, getUsername, getPresence: presence.getPresence, stop,
     contactName: (id: string) => names.get(id),
     forget(id: string) { presence.forget(id) },
-    getDiagnostics: presence.getDiagnostics, takeMetrics: presence.takeMetrics }
+    queue: presence.queue, getDiagnostics: presence.getDiagnostics, takeMetrics: presence.takeMetrics }
 }

@@ -66,6 +66,21 @@ docker compose logs --no-log-prefix --since 30m bot | grep -E 'Presence diagnost
 
 Bot は表示ロールを ID で追跡し、改名後も同じロールを使います。表示ロール自体が削除された場合は再作成し、過去の反映先 ID と異なる場合に対象者へ付け直します。権限付きのロールや、Bot が管理していない同名のロールを転用しません。Bot を停止しても既存のロールは残るため、必要な解除は停止前に済ませてください。
 
+### `/debug` の日別集計
+
+管理者向けの一覧に現在の自動照会待ちと今日・昨日の集計を表示します。「更新」とページ送りでも読み直せます。日本時間の午前0時を日付の境界とし、SQLite の同じファイルを使う限り再起動後も日別の合計・最大値を引き継ぎます。導入前の集計はありません。日別の数値に個人の ID やログイン履歴を含めません。
+
+| 表示 | 数え方 |
+| --- | --- |
+| 通知で変更 | 照会の応答待ち以外で有効な通知が届き、既知のオンライン・オフライン判定が切り替わった回数。初回の状態取得と同じ表示への更新は除外 |
+| 照会で補正（推定） | 自動照会の開始から要求成功後15秒までに届いた有効な通知で既知の判定が変わった回数。通常の変更通知も同じ経路で届くため、取りこぼしの確定件数ではありません |
+| オフライン推定 | 有効な通知がなく、2回の照会でオフラインと推定した回数。照会中の通知による補正とは別に集計 |
+| 自動照会待ち | 照会期限を迎えた相互フレンドの人数と最長の待ち時間。送信中や有効化の要求は除外。日別の最大値は同期処理時に記録し、現在値は再接続時に計算し直します |
+| Resonite | Bot が呼び出した HTTP と SignalR の送信試行数。状態要求を自動・有効化に分け、連絡先取得、その他（名前の照会・セッション延長・申請など）と合算します。接続維持や受信は除外 |
+| Discord REST 応答 | Bot の REST クライアントが受け取った HTTP 応答数。エラー応答も含み、応答前に失敗した通信や Gateway は含みません |
+
+フレンド一覧は相互承認を確認し、解除された人の同期を止め、表示名を更新するために取得します。オンライン判定は通知と個別照会によります。短時間のログインを遡って数える機能はありません。
+
 ### 診断ログの読み方
 
 `Presence diagnostics` は監視対象全体の集計です。照会のない分は `sent=0` が正常です。通知は照会と一対一で対応せず、集計区間をまたぐこともあります。
@@ -92,7 +107,7 @@ python3 -m unittest discover -s deploy -v
 
 | 処理 | 実装 |
 | --- | --- |
-| コマンド、Discord への反映 | [main.ts](../src/main.ts)、[commands.ts](../src/commands.ts)、[list.ts](../src/list.ts)、[debug-list.ts](../src/debug-list.ts) |
+| コマンド、Discord への反映 | [main.ts](../src/main.ts)、[commands.ts](../src/commands.ts)、[list.ts](../src/list.ts)、[debug-list.ts](../src/debug-list.ts)、[metrics.ts](../src/metrics.ts) |
 | 登録と同意、同期先、ロール | [registration.ts](../src/registration.ts)、[guild.ts](../src/guild.ts)、[policy.ts](../src/policy.ts)、[delivery.ts](../src/delivery.ts)、[roles.ts](../src/roles.ts) |
 | ログインとセッション管理 | [login.ts](../src/login.ts)、[session.ts](../src/resonite/session.ts) |
 | 通知、定期照会、状態判定 | [client.ts](../src/resonite/client.ts)、[presence.ts](../src/resonite/presence.ts)、[status.ts](../src/status.ts) |

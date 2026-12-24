@@ -1,3 +1,5 @@
+import { dailyMetrics } from './metrics.ts'
+import { observeRequests } from './resonite/api.ts'
 import { delivery } from './delivery.ts'
 import { presenceStore, usernameStore } from './presence-store.ts'
 import { listDestination, listReply, type ListKind } from './list.ts'
@@ -31,10 +33,13 @@ const env = cfg.data
 const db = new DatabaseSync(env.DATABASE_PATH)
 const resolveRoles = displayRoles(db)
 const bot = new Client({ intents: [GatewayIntentBits.Guilds] })
+const daily = dailyMetrics(db, () => log.warn('Daily metric write failed'))
+observeRequests(daily.count)
+bot.rest.on('response', () => daily.count('discord'))
 let dirty = true
 const token = env.RESONITE_SESSION_TOKEN ?? readFileSync('data/token','utf8').trim()
 const res = createResoniteClient({
-  userId: env.RESONITE_USER_ID, token, log, history: presenceStore(db), names: usernameStore(db), onChange: () => { dirty = true }
+  userId: env.RESONITE_USER_ID, token, log, metrics: daily, history: presenceStore(db), names: usernameStore(db), onChange: () => { dirty = true }
 })
 const metricsTimer = setInterval(() => {
   const metrics = res.takeMetrics()
@@ -86,7 +91,7 @@ async function handle(i: ChatInputCommandInteraction) {
 
 function renderList(i: ButtonInteraction | ChatInputCommandInteraction, kind: ListKind, page: number) {
   if (kind === 'debug-list') {
-    return debugListReply(i.user.id, page, i.memberPermissions, { all, res, syncedAt })
+    return debugListReply(i.user.id, page, i.memberPermissions, { all, res, syncedAt, summary: now => daily.summary(res.queue(now),now) })
   }
   return listReply(i.user.id, page, all, res, syncedAt)
 }

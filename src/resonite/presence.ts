@@ -1,3 +1,4 @@
+import type { Metrics, Queue } from '../metrics.ts'
 import { notice, type Presence, type State } from './types.ts'
 
 export function classify(value: string): State | undefined {
@@ -25,7 +26,8 @@ export type LastPresence = {
 
 type Entry = PresenceDiagnostics & {
   state?: State
-  poll?: { deadline?: number }
+  poll?: { deadline?: number, automatic:boolean }
+  eligibleSince?: number
   silentAt?: number
   priority?: boolean
   attempted?: number
@@ -40,7 +42,7 @@ function counters() {
   return { sent:0, sendFailed:0, valid:0, unsupported:0, malformed:0 }
 }
 
-export function trackPresence(onChange: () => void, history: LastPresence = new Map()) {
+export function trackPresence(onChange: () => void, history: LastPresence = new Map(), metrics?: Metrics) {
   let friends: Set<string> | undefined
   const watched = new Map<string, Entry>()
   let counts = counters()
@@ -89,9 +91,11 @@ export function trackPresence(onChange: () => void, history: LastPresence = new 
         entry.reason = 'inferredOffline'
         entry.silentAt = undefined
         history.set(id, 'offline')
+        metrics?.count('inferred')
         onChange()
       }
     }
+    metrics?.observe(queue(now))
     return added
   }
 
@@ -99,7 +103,10 @@ export function trackPresence(onChange: () => void, history: LastPresence = new 
     const recovery = !friends && current
     if (recovery) deferOfflineUntil = Date.now() + 5 * minute
     friends = current
+    const now = Date.now()
     for (const [id, entry] of watched) {
+      if (!current || !current.has(id)) entry.eligibleSince = undefined
+      else entry.eligibleSince ??= now
       if (!current) {
         cancel(entry)
         entry.reason = 'disconnected'
@@ -127,6 +134,9 @@ export function trackPresence(onChange: () => void, history: LastPresence = new 
     const { userId, onlineStatus } = event.data
     const entry = watched.get(userId)
     if (!entry || !friends?.has(userId)) return
+    // SignalR uses one event for pushes and poll responses; attribution is approximate.
+    const poll = entry.poll
+    const responding = poll && (poll.deadline === undefined || Date.now() < poll.deadline)
     cancel(entry)
     const state = classify(onlineStatus)
     if (!state) {
@@ -140,9 +150,33 @@ export function trackPresence(onChange: () => void, history: LastPresence = new 
     entry.reason = undefined
     entry.priority = false
     if (state === entry.state) return
+    if (entry.state !== undefined) {
+      if (!responding) metrics?.count('push')
+      else if (poll?.automatic) metrics?.count('correction')
+    }
     entry.state = state
     history.set(userId, state)
     onChange()
+  }
+
+  function deadline(id:string, e:Entry, now:number) {
+    if (!friends?.has(id) || e.poll || activations.has(id)) return
+    if (e.state === 'offline' && now < deferOfflineUntil) return
+    const last = Math.max(e.receivedAt ?? -Infinity, e.attempted ?? -Infinity, e.requestedAt ?? -Infinity)
+    const interval = e.silentAt !== undefined ? intervals.unknown : intervals[e.state ?? 'unknown']
+    return e.priority ? last : last + interval
+  }
+
+  function queue(now = Date.now()):Queue {
+    let waiting = 0, longest = 0
+    for (const [id,e] of watched) {
+      const due = deadline(id,e,now)
+      if (due === undefined || now < due) continue
+      const since = Math.max(due, e.eligibleSince ?? now, e.state === 'offline' ? deferOfflineUntil : -Infinity)
+      waiting++
+      longest = Math.max(longest,Math.floor((now-since)/1000))
+    }
+    return {waiting,longest}
   }
 
   // Explicit activation bypasses the automatic interval once.
@@ -153,19 +187,15 @@ export function trackPresence(onChange: () => void, history: LastPresence = new 
       const entry = watched.get(id)
       if (!entry || !friends.has(id) || entry.poll) continue
       activations.delete(id)
-      return begin(id, entry, now)
+      return begin(id, entry, now, false)
     }
     if (now - lastAutomatic < minimumSpacing) return
     let best: string | undefined
     let rank = Infinity
     let earliest = Infinity
     for (const [id, e] of watched) {
-      if (!friends.has(id) || e.poll) continue
-      if (e.state === 'offline' && now < deferOfflineUntil) continue
-      const last = Math.max(e.receivedAt ?? -Infinity, e.attempted ?? -Infinity, e.requestedAt ?? -Infinity)
-      const interval = e.silentAt !== undefined ? intervals.unknown : intervals[e.state ?? 'unknown']
-      const due = e.priority ? last : last + interval
-      if (now < due) continue
+      const due = deadline(id,e,now)
+      if (due === undefined || now < due) continue
       // Confirm a possible logout first, then serve the most overdue user.
       const score = e.silentAt !== undefined ? 0 : 1
       if (score < rank || (score === rank && due < earliest)) {
@@ -175,13 +205,14 @@ export function trackPresence(onChange: () => void, history: LastPresence = new 
       }
     }
     if (!best || !reserveAutomatic()) return
-    return begin(best,watched.get(best)!,now)
+    return begin(best,watched.get(best)!,now,true)
   }
 
-  function begin(id:string, entry:Entry, now:number) {
-    const poll: Entry['poll'] = {}
+  function begin(id:string, entry:Entry, now:number, automatic:boolean) {
+    const poll: Entry['poll'] = {automatic}
     entry.poll = poll
     history.attempted?.(id, now)
+    metrics?.count(automatic ? 'auto' : 'manual')
     entry.attempted = now
     entry.priority = false
     return { id, complete(success: boolean) {
@@ -218,5 +249,5 @@ export function trackPresence(onChange: () => void, history: LastPresence = new 
     if (watched.delete(id)) onChange()
   }
 
-  return { reserveAutomatic, activate, watch, setFriends, receive, getPresence, forget, nextRequest, getDiagnostics, takeMetrics }
+  return { queue, reserveAutomatic, activate, watch, setFriends, receive, getPresence, forget, nextRequest, getDiagnostics, takeMetrics }
 }
