@@ -24,6 +24,9 @@ export function statusText(goal: Target, info: PresenceDiagnostics, expiry?: num
   if (goal === 'offline' && info.reason === 'inferredOffline') {
     lines.push('状態要求の成功後、15秒以上通知が届かなかったためオフラインと推定しています。')
   }
+  if (goal === 'offline' && info.reason === 'savedOffline') {
+    lines.push('復帰前の判定を保持中です。通知または次の定期照会で更新します。')
+  }
   lines.push('最後の状態要求　' + (info.requestedAt === undefined ? '未送信' : timestamp(info.requestedAt)))
   lines.push('最後に受信した有効な通知　' + (info.receivedAt === undefined ? '未受信' : timestamp(info.receivedAt)))
   return lines.join('\n')

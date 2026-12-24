@@ -1,3 +1,6 @@
+import { DatabaseSync } from 'node:sqlite'
+import { presenceStore } from '../src/presence-store.ts'
+import { registrations } from '../src/registration.ts'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { HubConnectionBuilder } from '@microsoft/signalr'
@@ -259,4 +262,147 @@ test('stop cancels renewal and discards a late contacts response', async t => {
   t.mock.timers.tick(43200000)
   assert.deepEqual(calls, ['PATCH', 'GET', 'stop'])
   assert.deepEqual(client.getPresence('U-a'), {mutual:undefined,state:undefined})
+})
+
+test('restart and reconnect defer offline users, while re-enable polls only the resumed account', async t => {
+  const db = new DatabaseSync(':memory:')
+  let now = 0
+  let emit!: (status: unknown) => void
+  let disconnect!: () => void
+  const calls: string[] = []
+  const hub = {
+    on(_key: string, fn: typeof emit) { emit = fn },
+    onclose(fn: typeof disconnect) { disconnect = fn },
+    async start() {}, async stop() {},
+    async invoke(_method: string, id: string) { calls.push(id) }
+  }
+  const ids = ['U-a','U-b','U-c']
+  t.mock.method(Date, 'now', () => now)
+  t.mock.method(HubConnectionBuilder.prototype, 'build', () => hub)
+  t.mock.method(globalThis, 'fetch', async (_url: string, init: RequestInit) =>
+    init.method === 'PATCH' ? new Response(null, {status:204}) :
+      Response.json(ids.map(id => ({id,contactStatus:'Accepted',isAccepted:true}))))
+  const boot = () => createResoniteClient({...options, history:presenceStore(db)})
+  let client = boot()
+  t.after(async () => { await client.stop(); db.close() })
+  const links = registrations(db, client.requestFriend, previous => {
+    if (previous) client.forget(previous.res)
+  })
+  const tick = () => client.refresh(links.all().filter(l => l.enabled).map(l => l.res))
+  await tick()
+  for (const id of ids) await links.enable(id,id)
+  await tick()
+  assert.deepEqual(calls.splice(0), ids)
+  emit({userId:'U-a',onlineStatus:'Busy'})
+  emit({userId:'U-b',onlineStatus:'Invisible'})
+  now += 16000
+  await tick() // U-c inferred offline
+  await client.stop()
+  client = boot()
+  const restarted = registrations(db, client.requestFriend, previous => {
+    if (previous) client.forget(previous.res)
+  })
+  await tick()
+  assert.deepEqual(calls.splice(0), ['U-a'])
+  assert.equal(client.getPresence('U-a').state, undefined)
+  for (const id of ids.slice(1)) {
+    assert.equal(client.getPresence(id).state, 'offline')
+    assert.equal(client.getDiagnostics(id).requestedAt, undefined)
+    assert.equal(client.getDiagnostics(id).receivedAt, undefined)
+  }
+  emit({userId:'U-a',onlineStatus:'Online'})
+  now += 350000
+  disconnect()
+  await tick()
+  assert.deepEqual(calls.splice(0), ['U-a'])
+  restarted.disable('U-b')
+  await restarted.enable('U-b')
+  await tick()
+  assert.deepEqual(calls.splice(0), ['U-b'])
+  emit({userId:'U-b',onlineStatus:'Offline'})
+  emit({userId:'U-c',onlineStatus:'Online'})
+  assert.equal(client.getPresence('U-c').state, 'online')
+  client.interrupt()
+  await tick()
+  assert.deepEqual(calls.splice(0), ['U-a','U-c'])
+  now += 250000
+  await tick()
+  assert.deepEqual(calls, ids)
+})
+
+test('a due sweep includes saved offline friends on reconnect and loop recovery', async t => {
+  let now = 100000
+  let disconnect!: () => void
+  const calls: string[] = []
+  const ids = ['U-a', 'U-b']
+  const hub = {
+    on() {}, onclose(fn: typeof disconnect) { disconnect = fn },
+    async start() {}, async stop() {},
+    async invoke(method: string, id: string) {
+      assert.equal(method, 'RequestStatus')
+      calls.push(id)
+    }
+  }
+  t.mock.method(Date, 'now', () => now)
+  t.mock.method(HubConnectionBuilder.prototype, 'build', () => hub)
+  t.mock.method(globalThis, 'fetch', async (_url: string, init: RequestInit) =>
+    init.method === 'PATCH' ? new Response(null, {status:204}) :
+      Response.json(ids.map(id => ({id,contactStatus:'Accepted',isAccepted:true}))))
+  const history = new Map<string, 'online' | 'offline'>([['U-a','online'], ['U-b','offline']])
+  const client = createResoniteClient({...options, history})
+  t.after(() => client.stop())
+  await client.refresh(ids)
+  assert.deepEqual(calls.splice(0), ['U-a'])
+  now += 599999
+  disconnect()
+  await client.refresh(ids)
+  assert.deepEqual(calls.splice(0), ['U-a'])
+  now++
+  disconnect()
+  await client.refresh(ids)
+  assert.deepEqual(calls.splice(0), ids)
+  await client.refresh(ids)
+  assert.deepEqual(calls, [])
+  now += 600001
+  client.interrupt()
+  await client.refresh(ids)
+  assert.deepEqual(calls, ids)
+})
+
+test('an interrupted sweep retries saved offline friends on the next connection', async t => {
+  let now = 0
+  let disconnect!: () => void
+  const ids = ['U-a', 'U-b']
+  const calls: string[] = []
+  const hub = {
+    on() {}, onclose(fn: typeof disconnect) { disconnect = fn },
+    async start() {}, async stop() {},
+    async invoke(method: string, id: string) {
+      assert.equal(method, 'RequestStatus')
+      calls.push(id)
+      if (now === 600000 && id === 'U-a') throw Error('request failed')
+      if (now === 1206000 && id === 'U-b') disconnect()
+    }
+  }
+  t.mock.method(Date, 'now', () => now)
+  t.mock.method(HubConnectionBuilder.prototype, 'build', () => hub)
+  t.mock.method(globalThis, 'fetch', async (_url: string, init: RequestInit) =>
+    init.method === 'PATCH' ? new Response(null, {status:204}) :
+      Response.json(ids.map(id => ({id,contactStatus:'Accepted',isAccepted:true}))))
+  const history = new Map<string, 'online' | 'offline'>([['U-a','online'], ['U-b','offline']])
+  const client = createResoniteClient({...options, history})
+  t.after(() => client.stop())
+  async function check(time: number, expected: string[]) {
+    now = time
+    await client.refresh(ids)
+    assert.deepEqual(calls.splice(0), expected, 'refresh at ' + time)
+  }
+  await check(0, ['U-a'])
+  await check(600000, ['U-a']) // First request aborts the sweep before U-b.
+  await check(604000, []) // Retry backoff
+  await check(606000, ids)
+  await check(608000, [])
+  await check(1206000, ids) // Lost connection during the last invocation
+  await check(1208000, ids)
+  await check(1210000, [])
 })
