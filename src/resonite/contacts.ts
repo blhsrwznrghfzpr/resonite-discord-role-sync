@@ -16,19 +16,16 @@ export function mutualFriends(list: Contact[]) {
 }
 
 type Send = (payload: Record<string, unknown>) => Promise<unknown>
-type ContactRequest = (id:string, active:()=>boolean, onRead?:(contacts:Contact[])=>void) => ReturnType<RequestFriend>
 export function friendRequests(owner: string, headers: HeadersInit, send: Send,
-  read = () => fetchContacts(owner, headers)): ContactRequest {
+  lookup: (id:string) => Contact | undefined): RequestFriend {
   const inFlight = new Set<string>()
   const recent = new Map<string, number>()
-  return async (id, active, onRead) => {
+  return async (id, active) => {
     if (!uid.safeParse(id).success || owner === id) return 'blocked'
     if (inFlight.has(id)) return 'busy'
     inFlight.add(id)
     try {
-      const list = await read()
-      onRead?.(list)
-      const entry = list.find(c => c.id === id)
+      const entry = lookup(id)
       if (entry?.contactStatus === 'Accepted') return entry.isAccepted ? 'mutual' : 'pending'
       if (entry && !['None', 'Requested'].includes(entry.contactStatus)) return 'blocked'
       if ((recent.get(id) ?? 0) > Date.now()) return 'cooldown'

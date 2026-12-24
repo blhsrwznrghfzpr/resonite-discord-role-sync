@@ -5,7 +5,7 @@ import { api, authorization } from './api.ts'
 import { fetchContacts, friendRequests, mutualFriends } from './contacts.ts'
 import { trackPresence, type LastPresence } from './presence.ts'
 import { sessionKeeper } from './session.ts'
-import { uid, type Logger, type RequestFriend } from './types.ts'
+import { uid, type Contact, type Logger, type RequestFriend } from './types.ts'
 
 type ClientOptions = {
   userId: string
@@ -26,15 +26,12 @@ export function createResoniteClient({ userId, token, log, metrics, onChange, hi
   const hub = new HubConnectionBuilder().withUrl(api + '/hub', {
     headers, skipNegotiation: true, transport: HttpTransportType.WebSockets
   }).configureLogging(LogLevel.None).build()
-  let snapshot: Awaited<ReturnType<typeof fetchContacts>> | undefined
-  let reading: ReturnType<typeof fetchContacts> | undefined
-  function readContacts() {
-    return reading ??= fetchContacts(userId, headers, log).finally(() => { reading = undefined })
-  }
+  let contacts: Map<string,Contact> | undefined
+  let friends = new Set<string>()
   const request = friendRequests(userId, headers, payload => {
     metrics?.count('other')
     return hub.invoke('UpdateContact', payload)
-  }, readContacts)
+  }, id => contacts?.get(id))
 
   async function getUsername(id: string) {
     const name = names.get(id) ?? await fetchUsername(id, headers, 3000)
@@ -50,18 +47,17 @@ export function createResoniteClient({ userId, token, log, metrics, onChange, hi
   let connected = false
   let nextStart = 0
   let failures = 0
-  let nextRefresh = 0
+  const contactInterval = 30 * 60000
+  let nextRefresh: number | undefined
   let interrupted = false
+  let watchedIds: readonly string[] = []
   let contactsChanged = false
-  let userRefresh = false
   let pending = false
   let closed = false
 
   function disconnect() {
     generation++
     connected = false
-    userRefresh = false
-    snapshot = undefined
     presence.setFriends(undefined)
   }
   hub.onclose(() => {
@@ -72,7 +68,6 @@ export function createResoniteClient({ userId, token, log, metrics, onChange, hi
   hub.on('ReceiveStatusUpdate', presence.receive)
 
   function interrupt() {
-    snapshot = undefined
     interrupted = true
     // Discard pending silence timers before the first tick after a gap.
     presence.setFriends(undefined)
@@ -80,6 +75,7 @@ export function createResoniteClient({ userId, token, log, metrics, onChange, hi
 
   async function refresh(ids: readonly string[]) {
     if (closed) return
+    watchedIds = ids
     if (presence.watch(ids)) contactsChanged = true
     const now = Date.now()
     if (pending || now < nextStart) return
@@ -93,20 +89,28 @@ export function createResoniteClient({ userId, token, log, metrics, onChange, hi
         log.info('SignalR connected')
         contactsChanged = true
       }
-      if (contactsChanged || interrupted || now >= nextRefresh) {
-        if (!snapshot && !userRefresh && !presence.reserveAutomatic()) return
-        userRefresh = contactsChanged = interrupted = false
-        const contacts = snapshot ?? await readContacts()
-        snapshot = undefined
-        if (generation !== epoch || interrupted) return
-        const current = mutualFriends(contacts)
-        const enabled = new Set(ids)
-        for (const c of contacts) {
-          if (enabled.has(c.id) && c.contactUsername?.trim()) names.set(c.id, c.contactUsername.trim())
+      const waiting = watchedIds.some(id => !friends.has(id))
+      if (!waiting) nextRefresh = undefined
+      else nextRefresh ??= now + contactInterval
+      if (!contacts || (nextRefresh !== undefined && now >= nextRefresh)) {
+        if (presence.reserveAutomatic()) {
+          nextRefresh = now + contactInterval
+          const list = await fetchContacts(userId, headers, log)
+          if (closed) return
+          contacts = new Map(list.map(c => [c.id,c]))
+          friends = mutualFriends(list)
+          if (!watchedIds.some(id => !friends.has(id))) nextRefresh = undefined
+          contactsChanged = true
+          if (generation !== epoch) return
+        } else if (!contacts) return
+      }
+      if (contactsChanged || interrupted) {
+        contactsChanged = interrupted = false
+        for (const id of watchedIds) {
+          const name = contacts.get(id)?.contactUsername?.trim()
+          if (name) names.set(id,name)
         }
-        presence.setFriends(current)
-        const waiting = ids.some(id => !current.has(id))
-        nextRefresh = Date.now() + (waiting ? 5 : 30) * 60000
+        presence.setFriends(friends)
       }
       while (epoch === generation && !interrupted && !contactsChanged) {
         const task = presence.nextRequest()
@@ -139,19 +143,15 @@ export function createResoniteClient({ userId, token, log, metrics, onChange, hi
   }
 
   const requestFriend: RequestFriend = async (id, active) => {
-    if (!connected || closed) return 'unknown'
+    if (!connected || closed || !contacts) return 'unknown'
     const epoch = generation
-    const result = await request(id, () => epoch === generation && active(), contacts => {
-      if (epoch !== generation || !active()) return
-      const contact = contacts.find(c => c.id === id)
-      if (contact?.contactStatus !== 'Accepted') return
-      snapshot = contacts
-      const name = contact.contactUsername?.trim()
-      if (name) names.set(id,name)
-    })
-    if (result !== 'mutual' && result !== 'pending') snapshot = undefined
-    if (epoch === generation && active() && ['accepted','sent','mutual','pending'].includes(result)) {
-      contactsChanged = userRefresh = true
+    const entry = contacts.get(id)
+    const name = entry?.contactUsername?.trim()
+    if (name) names.set(id,name)
+    const result = await request(id, () => epoch === generation && active())
+    // Avoid duplicate requests until the next snapshot confirms mutual acceptance.
+    if ((result === 'sent' || result === 'accepted') && contacts.get(id) === entry) {
+      contacts.set(id, {...entry, id, contactStatus:'Accepted', isAccepted:false})
     }
     return result
   }

@@ -91,7 +91,7 @@ test('bot command and push path writes only the two roles with no member reads',
   await command('enable')
   await tick()
   assert.equal(polls,2)
-  assert.equal(reads,before+1)
+  assert.equal(reads,1)
   for (let i=0; i<6; i++) {
     await command('disable')
     await tick()
@@ -99,6 +99,7 @@ test('bot command and push path writes only the two roles with no member reads',
     await tick()
   }
   assert.equal(polls,8)
+  assert.equal(reads,1)
   const requests = reads
   const debug = await command('debug')
   assert.match(debug,/自動照会待ち/)
