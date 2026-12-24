@@ -84,3 +84,22 @@ test('recovery defers even overdue saved offline users and normal rotation share
   assert.equal(normal.length,5)
   assert.equal(normal[4],'U-0')
 })
+
+test('the rolling minute counts failures and releases only attempts at least 60 seconds old', t => {
+  let now = 0
+  t.mock.method(Date,'now',()=>now)
+  const p = trackPresence(()=>{})
+  const ids = Array.from({length:10},(_,i)=>'U-'+i)
+  p.watch(ids)
+  p.setFriends(new Set(ids))
+  now = 300000
+  p.nextRequest()!.complete(false)
+  now += 1000
+  for (let i=0;i<4;i++) p.nextRequest()!.complete(true)
+  assert.equal(p.nextRequest(),undefined)
+  now = 359999
+  assert.equal(p.nextRequest(),undefined)
+  now++
+  p.nextRequest()!.complete(true)
+  assert.equal(p.nextRequest(),undefined)
+})
