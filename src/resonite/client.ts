@@ -48,12 +48,14 @@ export function createResoniteClient({ userId, token, log, onChange, history = n
   let nextRefresh = 0
   let interrupted = false
   let contactsChanged = false
+  let userRefresh = false
   let pending = false
   let closed = false
 
   function disconnect() {
     generation++
     connected = false
+    userRefresh = false
     snapshot = undefined
     presence.setFriends(undefined)
   }
@@ -87,7 +89,8 @@ export function createResoniteClient({ userId, token, log, onChange, history = n
         contactsChanged = true
       }
       if (contactsChanged || interrupted || now >= nextRefresh) {
-        contactsChanged = interrupted = false
+        if (!snapshot && !userRefresh && !presence.reserveAutomatic()) return
+        userRefresh = contactsChanged = interrupted = false
         const contacts = snapshot ?? await readContacts()
         snapshot = undefined
         if (generation !== epoch || interrupted) return
@@ -142,7 +145,9 @@ export function createResoniteClient({ userId, token, log, onChange, history = n
       if (name) names.set(id,name)
     })
     if (result !== 'mutual' && result !== 'pending') snapshot = undefined
-    contactsChanged = true
+    if (epoch === generation && active() && ['accepted','sent','mutual','pending'].includes(result)) {
+      contactsChanged = userRefresh = true
+    }
     return result
   }
 

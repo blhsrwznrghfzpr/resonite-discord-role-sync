@@ -17,8 +17,8 @@ export type LastPresence = {
   get(id: string): State | undefined
   set(id: string, state: State): void
   delete(id: string): void
-  loadWindow?(): number[]
-  saveWindow?(times:number[]): void
+  lastAutomatic?(): number | undefined
+  markAutomatic?(at:number): void
   lastAttempt?(id:string): number | undefined
   attempted?(id:string, at:number): void
 }
@@ -45,10 +45,20 @@ export function trackPresence(onChange: () => void, history: LastPresence = new 
   const watched = new Map<string, Entry>()
   let counts = counters()
   const minute = 60000
-  const attempts = history.loadWindow?.() ?? []
-  const windowMs = 5 * minute
+  const minimumSpacing = 30000
+  const intervals = {online:45 * minute, offline:60 * minute, unknown:5 * minute}
+  let lastAutomatic = history.lastAutomatic?.() ?? -Infinity
   let deferOfflineUntil = 0
-  let slot = 0
+
+  // Both automatic contact reads and status requests use the same spacing.
+  function reserveAutomatic() {
+    const now = Date.now()
+    if (now - lastAutomatic < minimumSpacing) return false
+    history.markAutomatic?.(now)
+    lastAutomatic = now
+    return true
+  }
+
   const activations = new Set<string>()
   function activate(id: string) {
     activations.add(id)
@@ -87,7 +97,7 @@ export function trackPresence(onChange: () => void, history: LastPresence = new 
 
   function setFriends(current: Set<string> | undefined) {
     const recovery = !friends && current
-    if (recovery) deferOfflineUntil = Date.now() + windowMs
+    if (recovery) deferOfflineUntil = Date.now() + 5 * minute
     friends = current
     for (const [id, entry] of watched) {
       if (!current) {
@@ -135,8 +145,7 @@ export function trackPresence(onChange: () => void, history: LastPresence = new 
     onChange()
   }
 
-  // Each successful activation can bypass the automatic budget once.
-  // Every fifth slot prefers offline users. Unused slots go to the other group.
+  // Explicit activation bypasses the automatic interval once.
   function nextRequest() {
     const now = Date.now()
     if (!friends) return
@@ -146,28 +155,26 @@ export function trackPresence(onChange: () => void, history: LastPresence = new 
       activations.delete(id)
       return begin(id, entry, now)
     }
-    while (attempts.length && attempts[0] <= now - windowMs) attempts.shift()
-    if (attempts.length >= 5) return
+    if (now - lastAutomatic < minimumSpacing) return
     let best: string | undefined
     let rank = Infinity
-    let oldest = Infinity
+    let earliest = Infinity
     for (const [id, e] of watched) {
       if (!friends.has(id) || e.poll) continue
+      if (e.state === 'offline' && now < deferOfflineUntil) continue
       const last = Math.max(e.receivedAt ?? -Infinity, e.attempted ?? -Infinity, e.requestedAt ?? -Infinity)
-      const offline = e.state === 'offline'
-      if (offline && now < deferOfflineUntil) continue
-      if (!e.priority && now - last < (offline ? 30 : e.silentAt !== undefined ? 5 : 10) * minute) continue
-      const score = offline && slot % 5 === 4 ? 1 : e.priority ? 2 : offline ? 4 : 3
-      if (score < rank || (score === rank && last < oldest)) {
+      const interval = e.silentAt !== undefined ? intervals.unknown : intervals[e.state ?? 'unknown']
+      const due = e.priority ? last : last + interval
+      if (now < due) continue
+      // Confirm a possible logout first, then serve the most overdue user.
+      const score = e.silentAt !== undefined ? 0 : 1
+      if (score < rank || (score === rank && due < earliest)) {
         best = id
         rank = score
-        oldest = last
+        earliest = due
       }
     }
-    if (!best) return
-    attempts.push(now)
-    history.saveWindow?.(attempts)
-    slot++
+    if (!best || !reserveAutomatic()) return
     return begin(best,watched.get(best)!,now)
   }
 
@@ -211,5 +218,5 @@ export function trackPresence(onChange: () => void, history: LastPresence = new 
     if (watched.delete(id)) onChange()
   }
 
-  return { activate, watch, setFriends, receive, getPresence, forget, nextRequest, getDiagnostics, takeMetrics }
+  return { reserveAutomatic, activate, watch, setFriends, receive, getPresence, forget, nextRequest, getDiagnostics, takeMetrics }
 }

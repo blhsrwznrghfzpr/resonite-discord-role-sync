@@ -51,6 +51,9 @@ test('reconnect polls enabled mutual friends immediately and ignores unrelated u
   const client = createResoniteClient(options)
   t.after(() => client.stop())
   await client.refresh(['U-a','U-c'])
+  assert.deepEqual(calls,[])
+  now += 30000
+  await client.refresh(['U-a','U-c'])
   assert.equal(client.contactName('U-a'), 'Alice')
   assert.equal(client.contactName('U-b'), undefined)
   assert.deepEqual(calls,[['RequestStatus','U-a',true]])
@@ -64,6 +67,9 @@ test('reconnect polls enabled mutual friends immediately and ignores unrelated u
   disconnect()
   assert.deepEqual(client.getPresence('U-a'),{mutual:undefined,state:'online'})
   assert.equal(client.getDiagnostics('U-a').reason, 'disconnected')
+  now += 30000
+  await client.refresh(['U-a'])
+  now += 30000
   await client.refresh(['U-a'])
   assert.equal(calls.length,2)
   emit({userId:'U-a',onlineStatus:'Offline'})
@@ -108,12 +114,14 @@ test('a second silent successful poll triggers an offline role change, then logi
   t.after(() => client.stop())
   const goal = () => target(link, client.getPresence(link.res))
   await client.refresh([link.res])
+  now += 30000
+  await client.refresh([link.res])
   assert.equal(goal(), 'hold')
   dirty = false
   now += 16000
   await client.refresh([link.res])
   assert.equal(goal(),'hold')
-  now = 300000
+  now += 300000
   await client.refresh([link.res])
   now += 16000
   await client.refresh([link.res])
@@ -137,6 +145,8 @@ test('a missing hub acknowledgement times out and cannot turn a failed poll into
       Response.json([{id:'U-a',contactStatus:'Accepted',isAccepted:true}]))
   const client = createResoniteClient(options)
   t.after(() => client.stop())
+  await client.refresh(['U-a'])
+  t.mock.timers.tick(30000)
   const poll = client.refresh(['U-a'])
   await started
   t.mock.timers.tick(15000)
@@ -227,8 +237,9 @@ test('restart and reconnect defer offline users, while re-enable polls only the 
   const boot = () => createResoniteClient({...options, history:presenceStore(db)})
   let client = boot()
   t.after(async () => { await client.stop(); db.close() })
-  const links = registrations(db, client.requestFriend, previous => {
+  const links = registrations(db, client.requestFriend, (previous, activated) => {
     if (previous) client.forget(previous.res)
+    if (activated) client.activate(activated)
   })
   const tick = () => client.refresh(links.all().filter(l => l.enabled).map(l => l.res))
   await tick()
@@ -246,9 +257,15 @@ test('restart and reconnect defer offline users, while re-enable polls only the 
   await tick() // U-c inferred offline
   await client.stop()
   client = boot()
-  const restarted = registrations(db, client.requestFriend, previous => {
+  const restarted = registrations(db, client.requestFriend, (previous, activated) => {
     if (previous) client.forget(previous.res)
+    if (activated) client.activate(activated)
   })
+  await tick()
+  assert.deepEqual(calls,[])
+  now += 30000
+  await tick()
+  now += 30000
   await tick()
   assert.deepEqual(calls.splice(0), ['U-a'])
   assert.equal(client.getPresence('U-a').state, 'online')
@@ -261,6 +278,8 @@ test('restart and reconnect defer offline users, while re-enable polls only the 
   now += 350000
   disconnect()
   await tick()
+  now += 30000
+  await tick()
   assert.deepEqual(calls.splice(0), ['U-a'])
   restarted.disable('U-b')
   await restarted.enable('U-b')
@@ -271,14 +290,18 @@ test('restart and reconnect defer offline users, while re-enable polls only the 
   assert.equal(client.getPresence('U-c').state, 'online')
   client.interrupt()
   await tick()
-  assert.deepEqual(calls.splice(0), ['U-a','U-c'])
+  for (let i=0;i<3;i++) {
+    now += 30000
+    await tick()
+  }
+  assert.deepEqual(calls.splice(0).sort(), ['U-a','U-c'])
   now += 250000
   await tick()
   assert.deepEqual(calls, [])
 })
 
 
-test('1000 friends share one contact read and fixed budgets even across repeated reconnects', async t => {
+test('1000 friends share the contact and status interval across reconnects', async t => {
   let now = 0, reads = 0
   let disconnect!: () => void
   let emit!: (event: unknown) => void
@@ -305,22 +328,74 @@ test('1000 friends share one contact read and fixed budgets even across repeated
   const client = createResoniteClient(options)
   t.after(() => client.stop())
   await client.refresh(ids)
-  assert.equal(calls.length,5)
+  assert.equal(calls.length,0)
   assert.equal(await client.getUsername(ids[0]),'Member')
   assert.equal(reads,1)
+  now = 30000
+  await client.refresh(ids)
+  assert.equal(calls.length,1)
   disconnect()
+  now = 59999
   await client.refresh(ids)
-  assert.equal(calls.length,5)
-  now = 300000
+  assert.equal(reads,1)
+  now++
   await client.refresh(ids)
-  assert.equal(calls.length,10)
-  emit({userId:ids[500], onlineStatus:'Offline'})
-  await client.refresh(ids)
-  assert.equal(client.getPresence(ids[500]).state,'offline')
-  assert.equal(calls.length,10)
   assert.equal(reads,2)
-  now = 1800000
+  assert.equal(calls.length,1)
+  now = 90000
+  await client.refresh(ids)
+  assert.equal(calls.length,2)
+  emit({userId:ids[500], onlineStatus:'Offline'})
+  assert.equal(client.getPresence(ids[500]).state,'offline')
+  now = 1860000
   await client.refresh(ids)
   assert.equal(reads,3)
-  assert.equal(calls.length,15)
+  assert.equal(calls.length,2)
+})
+
+test('100 members use identical automatic spacing across day and night, including contacts', async t => {
+  let now = 0
+  const ids = Array.from({length:100},(_,i)=>'U-'+i)
+  const contacts = ids.map(id=>({id,contactStatus:'Accepted',isAccepted:true}))
+  const sent:number[]=[]
+  let emit!: (event:unknown)=>void
+  const reply = (userId:string) => emit({userId, onlineStatus:ids.indexOf(userId)<30?'Online':'Offline'})
+  const first = new Map<string,number>()
+  const hub = {
+    on(_key:string, cb:typeof emit) { emit=cb },
+    onclose(){}, async start(){}, async stop(){},
+    async invoke(method:string,id:string) {
+      assert.equal(method,'RequestStatus')
+      sent.push(now)
+      if (!first.has(id)) first.set(id,now)
+      reply(id)
+    }
+  }
+  t.mock.method(Date,'now',()=>now)
+  t.mock.method(HubConnectionBuilder.prototype,'build',()=>hub)
+  t.mock.method(globalThis,'fetch',async (_url:string,init:RequestInit)=>{
+    if (init.method==='PATCH') return new Response(null,{status:204})
+    sent.push(now)
+    return Response.json(contacts)
+  })
+  const client = createResoniteClient(options)
+  t.after(()=>client.stop())
+  const hour = 3600000
+  async function simulate(start:number) {
+    now = start
+    sent.length = 0
+    first.clear()
+    client.interrupt()
+    await client.refresh(ids)
+    ids.forEach(reply)
+    for (now=start+2000;now<start+2*hour;now+=2000) await client.refresh(ids)
+    assert.equal(first.size,100)
+    assert.ok(first.get(ids[0])! >= start+45*60000)
+    assert.ok(first.get(ids[30])! >= start+hour)
+    assert.ok(sent.every((at,i)=>!i || at-sent[i-1]>=30000))
+    return sent.map(at=>at-start)
+  }
+  const day = await simulate(0)
+  const night = await simulate(12*hour)
+  assert.deepEqual(night,day)
 })

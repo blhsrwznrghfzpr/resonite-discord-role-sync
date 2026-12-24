@@ -57,56 +57,30 @@ test('push, interruption, failed request or withdrawal cancels pending inference
   }
 })
 
-test('recovery defers even overdue saved offline users and normal rotation shares capacity', t => {
-  let now = 3600000
-  t.mock.method(Date,'now',()=>now)
-  const ids = Array.from({length:30},(_,i)=>'U-'+i)
-  const p = trackPresence(()=>{}, {
-    get(key){ return key === 'U-0' ? 'offline' : 'online' },
-    set(){}, delete(){}, lastAttempt(){ return 0 }
-  })
-  p.watch(ids)
-  p.setFriends(new Set(ids))
-  function poll() {
-    const requests:string[]=[]
-    for (;;) {
-      const task = p.nextRequest()
-      if (!task) break
-      requests.push(task.id)
-      task.complete(true)
-      p.receive({userId:task.id,onlineStatus:'Online'})
-    }
-    return requests
-  }
-  const startup = poll()
-  assert.equal(startup.length,5)
-  assert.ok(!startup.includes('U-0'))
-  now += 300000
-  const normal = poll()
-  assert.equal(normal.length,5)
-  assert.equal(normal[4],'U-0')
-})
-
-test('automatic requests include failures and expire exactly after five minutes', t => {
+test('fixed elapsed intervals and earliest deadline are independent of local time or roster size', t => {
   let now = 0
   t.mock.method(Date,'now',()=>now)
+  const ids = ['U-1','U-2']
   const p = trackPresence(()=>{})
-  const ids = Array.from({length:10},(_,i)=>'U-'+i)
   p.watch(ids)
   p.setFriends(new Set(ids))
-  now = 300000
-  p.nextRequest()!.complete(false)
-  now += 1000
-  for (let i=0;i<4;i++) p.nextRequest()!.complete(true)
-  assert.equal(p.nextRequest(),undefined)
-  now = 599999
+  p.receive({userId:ids[0],onlineStatus:'Offline'})
+  p.receive({userId:ids[1],onlineStatus:'Online'})
+  now = 45*60000-1
   assert.equal(p.nextRequest(),undefined)
   now++
-  p.nextRequest()!.complete(true)
+  assert.equal(p.nextRequest()?.id,ids[1])
+  p.receive({userId:ids[1],onlineStatus:'Online'})
+  now = 60*60000-1
   assert.equal(p.nextRequest(),undefined)
+  now++
+  assert.equal(p.nextRequest()?.id,ids[0])
+  p.receive({userId:ids[0],onlineStatus:'Offline'})
+  now = 121*60000
+  assert.equal(p.nextRequest()?.id,ids[1])
 })
 
-test('activations and notifications bypass a full automatic window across restarts', t => {
+test('failed automatic calls consume 30 seconds while activation and push bypass the persisted interval', t => {
   let now = 0
   t.mock.method(Date,'now',()=>now)
   const db = new DatabaseSync(':memory:')
@@ -119,9 +93,10 @@ test('activations and notifications bypass a full automatic window across restar
     return tracker
   }
   let p = boot()
-  for (let i=0;i<5;i++) p.nextRequest()!.complete(true)
+  p.nextRequest()!.complete(false)
   p = boot()
   assert.equal(p.nextRequest(),undefined)
+  now = 15000
   for (const userId of ids.slice(6)) {
     p.activate(userId)
     const task = p.nextRequest()!
@@ -130,9 +105,9 @@ test('activations and notifications bypass a full automatic window across restar
     p.receive({userId,onlineStatus:'Online'})
     assert.equal(p.getPresence(userId).state,'online')
   }
-  now = 299999
+  now = 29999
   assert.equal(p.nextRequest(),undefined)
   now++
-  for (let i=0;i<5;i++) p.nextRequest()!.complete(true)
+  p.nextRequest()!.complete(true)
   assert.equal(p.nextRequest(),undefined)
 })
