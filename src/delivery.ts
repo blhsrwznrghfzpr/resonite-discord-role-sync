@@ -30,6 +30,7 @@ export function delivery(db: DatabaseSync, get: (discord:string) => Link | undef
 
   function schedule(links: Link[], restored: (link:Link) => boolean = () => false) {
     const now = Date.now()
+    let candidate: {id:string, at:number} | undefined
     for (const link of links) {
       const id = link.discord
       const goal = desired(link)
@@ -43,9 +44,16 @@ export function delivery(db: DatabaseSync, get: (discord:string) => Link | undef
       if (absent && (goal === 'clear' || now - last.at < 3600000)) continue
       if (absent || (!last && (restored(link) || goal === 'clear'))) {
         if (now < nextBackground) continue
-        nextBackground = now + 60000
+        // Preserve retry order across restarts even when the queue exceeds an hour.
+        const at = last?.at ?? -Infinity
+        if (!candidate || at < candidate.at) candidate = {id,at}
+        continue
       }
       pending.set(id,0)
+    }
+    if (candidate) {
+      nextBackground = now + 60000
+      pending.set(candidate.id,0)
     }
   }
 

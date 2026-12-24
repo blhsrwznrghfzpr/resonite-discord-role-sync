@@ -129,3 +129,32 @@ test('only members assigned the replaced role are redelivered, even after restar
   await out.flush({...replaced,offline:'new-off'},send)
   assert.deepEqual(calls,['b-replacement','b+new-off'])
 })
+
+
+test('an hour of absent retries cannot starve the 61st member after rejoining', async t => {
+  let now = 1000
+  t.mock.method(Date,'now',()=>now)
+  const db = new DatabaseSync(':memory:')
+  t.after(()=>db.close())
+  const links = Array.from({length:61}, (_,i)=>({discord:String(i),res:'U-'+i,enabled:1}))
+  const boot = () => delivery(db,id=>links[Number(id)],()=> 'online',()=>assert.fail())
+  let out = boot()
+  const absent = () => { throw Object.assign(Error('unknown member'),{code:10007}) }
+  out.schedule(links)
+  await out.flush(roles,async ()=>absent())
+  now += 3600000
+  for (let minute=0;minute<=60;minute++) {
+    if (minute === 30) out = boot()
+    const calls:string[] = []
+    out.schedule(links)
+    await out.flush(roles,async id=>{
+      calls.push(id)
+      if (id !== '60') absent()
+    })
+    assert.deepEqual(calls,minute === 60 ? ['60','60'] : [String(minute)])
+    out.schedule(links)
+    assert.ok(!out.hasWork())
+    now += 60000
+  }
+  assert.ok(out.syncedAt.has('60'))
+})
