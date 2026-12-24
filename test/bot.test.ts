@@ -32,11 +32,12 @@ test('bot command and push path writes only the two roles with no member reads',
   t.mock.method(bot.rest,'put',async (route:string)=>{writes.push('+' + route)})
   t.mock.method(bot.rest,'delete',async (route:string)=>{writes.push('-' + route)})
   const cache = new Map()
+  let onlineId = '333'
   const guild = {
     id:'111', available:true,
     commands:{async create(){},async fetch(){return new Map()}},
     roles:{cache,async fetch(){return cache}, async create({name}:{name:string}) {
-      const role = {name,id:name.endsWith('Online')?'333':'444',editable:true,permissions:{bitfield:0n}}
+      const role = {name,id:name.endsWith('Online')?onlineId:'444',editable:true,permissions:{bitfield:0n}}
       cache.set(role.id,role)
       return role
     }},
@@ -69,16 +70,28 @@ test('bot command and push path writes only the two roles with no member reads',
   emit({userId:'U-a',onlineStatus:'Away'})
   await tick()
   assert.deepEqual(writes,[])
+  cache.delete('333')
+  onlineId = '555'
+  dispatch(Events.GuildRoleDelete,{guild,id:'333'})
+  await tick()
+  assert.deepEqual(writes.splice(0),['-'+prefix+'444','+'+prefix+'555'])
   const before = reads
   await command('status')
   await command('list')
   await command('disable')
   await tick()
   assert.equal(reads,before)
-  assert.deepEqual(writes.splice(0),['-'+prefix+'333','-'+prefix+'444'])
+  assert.deepEqual(writes.splice(0),['-'+prefix+'555','-'+prefix+'444'])
   await command('enable')
   await tick()
   assert.equal(polls,2)
   assert.equal(reads,before+1)
+  for (let i=0; i<6; i++) {
+    await command('disable')
+    await tick()
+    await command('enable')
+    await tick()
+  }
+  assert.equal(polls,8)
   await bot.destroy()
 })

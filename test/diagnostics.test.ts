@@ -1,3 +1,5 @@
+import { DatabaseSync } from 'node:sqlite'
+import { presenceStore } from '../src/presence-store.ts'
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { trackPresence } from '../src/resonite/presence.ts'
@@ -77,7 +79,7 @@ test('recovery defers even overdue saved offline users and normal rotation share
     return requests
   }
   const startup = poll()
-  assert.equal(startup.length,20)
+  assert.equal(startup.length,5)
   assert.ok(!startup.includes('U-0'))
   now += 300000
   const normal = poll()
@@ -85,7 +87,7 @@ test('recovery defers even overdue saved offline users and normal rotation share
   assert.equal(normal[4],'U-0')
 })
 
-test('the rolling minute counts failures and releases only attempts at least 60 seconds old', t => {
+test('automatic requests include failures and expire exactly after five minutes', t => {
   let now = 0
   t.mock.method(Date,'now',()=>now)
   const p = trackPresence(()=>{})
@@ -97,9 +99,40 @@ test('the rolling minute counts failures and releases only attempts at least 60 
   now += 1000
   for (let i=0;i<4;i++) p.nextRequest()!.complete(true)
   assert.equal(p.nextRequest(),undefined)
-  now = 359999
+  now = 599999
   assert.equal(p.nextRequest(),undefined)
   now++
   p.nextRequest()!.complete(true)
+  assert.equal(p.nextRequest(),undefined)
+})
+
+test('activations and notifications bypass a full automatic window across restarts', t => {
+  let now = 0
+  t.mock.method(Date,'now',()=>now)
+  const db = new DatabaseSync(':memory:')
+  t.after(()=>db.close())
+  const ids = Array.from({length:14},(_,i)=>'U-'+i)
+  function boot() {
+    const tracker = trackPresence(()=>{},presenceStore(db))
+    tracker.watch(ids)
+    tracker.setFriends(new Set(ids))
+    return tracker
+  }
+  let p = boot()
+  for (let i=0;i<5;i++) p.nextRequest()!.complete(true)
+  p = boot()
+  assert.equal(p.nextRequest(),undefined)
+  for (const userId of ids.slice(6)) {
+    p.activate(userId)
+    const task = p.nextRequest()!
+    assert.equal(task.id,userId)
+    task.complete(true)
+    p.receive({userId,onlineStatus:'Online'})
+    assert.equal(p.getPresence(userId).state,'online')
+  }
+  now = 299999
+  assert.equal(p.nextRequest(),undefined)
+  now++
+  for (let i=0;i<5;i++) p.nextRequest()!.complete(true)
   assert.equal(p.nextRequest(),undefined)
 })

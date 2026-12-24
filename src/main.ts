@@ -41,11 +41,12 @@ const metricsTimer = setInterval(() => {
   if (!metrics.watched && !metrics.sent && !metrics.valid) return
   log.info(metrics, 'Presence diagnostics')
 }, 60000).unref()
-const { get, all, enable, disable } = registrations(db, res.requestFriend, previous => {
+const { get, all, enable, disable } = registrations(db, res.requestFriend, (previous, activated) => {
   if (previous) {
     res.forget(previous.res)
     output.invalidate(previous)
   }
+  if (activated) res.activate(activated)
   dirty = true
 })
 const selectGuild = guildSelector(db)
@@ -137,6 +138,9 @@ let busy = false
 let nextCheck = 0
 let nextRoleRead = 0
 let retryRoles = 0
+bot.on(Events.GuildRoleDelete, role => {
+  if (role.guild.id === activeGuild?.id) nextRoleRead = 0
+})
 async function reconcile(guild: Guild) {
   if (busy || Date.now() < retryRoles || !bot.isReady()) return
   if (dirty || Date.now() >= nextCheck) {

@@ -1,27 +1,27 @@
 import type { DatabaseSync } from 'node:sqlite'
 import { changes, type Link, type Target } from './policy.ts'
 
-type Applied = { discord:string, res:string, goal:string, at:number }
+type Applied = { discord:string, res:string, goal:string, role:string | null, at:number }
 type Roles = { online:string, offline:string }
 type Send = (discord:string, role:string, add:boolean) => Promise<void>
 
 export function delivery(db: DatabaseSync, get: (discord:string) => Link | undefined,
   desired: (link: Link) => Target, warn: () => void) {
-  db.exec(`CREATE TABLE IF NOT EXISTS delivery(
-    discord TEXT PRIMARY KEY, res TEXT NOT NULL, goal TEXT NOT NULL, at INTEGER NOT NULL
+  db.exec(`CREATE TABLE IF NOT EXISTS role_delivery(
+    discord TEXT PRIMARY KEY, res TEXT NOT NULL, goal TEXT NOT NULL, role TEXT, at INTEGER NOT NULL
   )`)
-  const save = db.prepare('INSERT OR REPLACE INTO delivery VALUES(?,?,?,?)')
+  const save = db.prepare('INSERT OR REPLACE INTO role_delivery VALUES(?,?,?,?,?)')
   const applied = new Map<string, Applied>()
   const syncedAt = new Map<string,number>()
-  function record(link: Link, goal:string) {
+  function record(link: Link, goal:string, role:string | null = null) {
     const { discord, res } = link
     const at = Date.now()
-    save.run(discord,res,goal,at)
-    applied.set(discord,{discord,res,goal,at})
+    save.run(discord,res,goal,role,at)
+    applied.set(discord,{discord,res,goal,role,at})
     if (goal === 'online' || goal === 'offline') syncedAt.set(discord,at)
     else syncedAt.delete(discord)
   }
-  for (const row of db.prepare('SELECT * FROM delivery').all() as Applied[]) {
+  for (const row of db.prepare('SELECT * FROM role_delivery').all() as Applied[]) {
     applied.set(row.discord,row)
     if (row.goal === 'online' || row.goal === 'offline') syncedAt.set(row.discord,row.at)
   }
@@ -50,10 +50,16 @@ export function delivery(db: DatabaseSync, get: (discord:string) => Link | undef
   }
 
   async function flush(roles: Roles, send: Send) {
-    let remaining = 5
-    for (const [id, retry] of pending) {
+    // A receipt covers only the ID actually granted. A replacement may have
+    // been created before a crash, so compare persisted IDs on startup too.
+    for (const {discord, goal, role} of applied.values()) {
+      if ((goal === 'online' || goal === 'offline') && role !== roles[goal]) {
+        const link = get(discord)
+        if (link) invalidate(link)
+      }
+    }
+    for (const [id, retry] of [...pending]) {
       if (Date.now() < retry) continue
-      if (remaining-- <= 0) break
       const link = get(id)
       const goal = link && desired(link)
       if (!link || !goal || goal === 'hold') { pending.delete(id); continue }
@@ -69,7 +75,7 @@ export function delivery(db: DatabaseSync, get: (discord:string) => Link | undef
           await send(id,step.id,step.add)
         }
         if (!current()) continue
-        record(link,goal)
+        record(link,goal,goal === 'clear' ? null : roles[goal])
         pending.delete(id)
       } catch (error) {
         if (error instanceof Error && 'code' in error && error.code === 10007) {

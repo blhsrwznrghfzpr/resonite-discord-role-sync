@@ -105,3 +105,27 @@ test('failed writes never block first delivery of other restored users', async t
   await out.flush(roles,send)
   assert.deepEqual(calls,['a'])
 })
+
+test('only members assigned the replaced role are redelivered, even after restart', async t => {
+  const db = new DatabaseSync(':memory:')
+  t.after(()=>db.close())
+  const links = ['a','b'].map(discord=>({discord,res:'U-'+discord,enabled:1}))
+  const boot = () => delivery(db,id=>links.find(l=>l.discord===id),
+    l=>l.discord==='a'?'online':'offline',()=>assert.fail())
+  let out = boot()
+  out.schedule(links)
+  await out.flush(roles,async ()=>{})
+  const calls:string[]=[]
+  const send = async (id:string,role:string,add:boolean)=>{ calls.push(id+(add?'+':'-')+role) }
+  out = boot()
+  out.schedule(links)
+  const replaced = {online:'replacement',offline:'off'}
+  await out.flush(replaced,send)
+  assert.deepEqual(calls.splice(0),['a-off','a+replacement'])
+  out = boot()
+  out.schedule(links)
+  await out.flush(replaced,send)
+  assert.deepEqual(calls,[])
+  await out.flush({...replaced,offline:'new-off'},send)
+  assert.deepEqual(calls,['b-replacement','b+new-off'])
+})

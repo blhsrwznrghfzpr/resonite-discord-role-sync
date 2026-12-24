@@ -154,7 +154,7 @@ export function createResoniteClient({ userId, token, log, onChange, history = n
     await hub.stop()
   }
 
-  return { refresh, interrupt, requestFriend, getUsername, getPresence: presence.getPresence, stop,
+  return { refresh, interrupt, activate:presence.activate, requestFriend, getUsername, getPresence: presence.getPresence, stop,
     contactName: (id: string) => names.get(id),
     forget(id: string) { presence.forget(id) },
     getDiagnostics: presence.getDiagnostics, takeMetrics: presence.takeMetrics }

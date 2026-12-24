@@ -10,10 +10,15 @@ export function presenceStore(db: DatabaseSync) {
     ON CONFLICT(res) DO UPDATE SET state=excluded.state WHERE state<>excluded.state`)
   const remove = db.prepare('DELETE FROM last_presence WHERE res=?')
   db.exec('CREATE TABLE IF NOT EXISTS status_attempt(res TEXT PRIMARY KEY, at INTEGER NOT NULL)')
+  db.exec('CREATE TABLE IF NOT EXISTS poll_budget(singleton INTEGER PRIMARY KEY CHECK(singleton=1), times TEXT NOT NULL)')
+  const window = db.prepare('SELECT times FROM poll_budget WHERE singleton=1')
+  const update = db.prepare('INSERT OR REPLACE INTO poll_budget VALUES(1,?)')
   const last = db.prepare('SELECT at FROM status_attempt WHERE res=?')
   const attempt = db.prepare('INSERT OR REPLACE INTO status_attempt VALUES(?,?)')
   const forget = db.prepare('DELETE FROM status_attempt WHERE res=?')
   return {
+    loadWindow():number[] { return JSON.parse(String(window.get()?.times ?? '[]')) },
+    saveWindow(times:number[]) { update.run(JSON.stringify(times)) },
     lastAttempt(id:string) { return last.get(id)?.at as number | undefined },
     attempted(id:string, at:number) { attempt.run(id,at) },
     get(id: string) { return read.get(id)?.state as State | undefined },

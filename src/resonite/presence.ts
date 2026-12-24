@@ -17,6 +17,8 @@ export type LastPresence = {
   get(id: string): State | undefined
   set(id: string, state: State): void
   delete(id: string): void
+  loadWindow?(): number[]
+  saveWindow?(times:number[]): void
   lastAttempt?(id:string): number | undefined
   attempted?(id:string, at:number): void
 }
@@ -43,18 +45,20 @@ export function trackPresence(onChange: () => void, history: LastPresence = new 
   const watched = new Map<string, Entry>()
   let counts = counters()
   const minute = 60000
-  const attempts: number[] = []
-  let boostedUntil = 0
-  let boostAllowed = 0
+  const attempts = history.loadWindow?.() ?? []
+  const windowMs = 5 * minute
+  let deferOfflineUntil = 0
   let slot = 0
-  const urgent = new Set<string>()
+  const activations = new Set<string>()
+  function activate(id: string) {
+    activations.add(id)
+  }
 
   function watch(ids: readonly string[]) {
     const allowed = new Set(ids)
     let added = false
     for (const id of allowed) {
       if (watched.has(id)) continue
-      if (friends) urgent.add(id)
       const state = history.get(id)
       const attempted = history.lastAttempt?.(id) ?? (state === 'offline' ? Date.now() : undefined)
       watched.set(id, {state, attempted, reason:state ? 'saved' : undefined, priority:state !== 'offline'})
@@ -83,10 +87,7 @@ export function trackPresence(onChange: () => void, history: LastPresence = new 
 
   function setFriends(current: Set<string> | undefined) {
     const recovery = !friends && current
-    if (recovery && Date.now() >= boostAllowed) {
-      boostedUntil = Date.now() + 5 * minute
-      boostAllowed = Date.now() + 30 * minute
-    }
+    if (recovery) deferOfflineUntil = Date.now() + windowMs
     friends = current
     for (const [id, entry] of watched) {
       if (!current) {
@@ -117,13 +118,13 @@ export function trackPresence(onChange: () => void, history: LastPresence = new 
     const entry = watched.get(userId)
     if (!entry || !friends?.has(userId)) return
     cancel(entry)
-    urgent.delete(userId)
     const state = classify(onlineStatus)
     if (!state) {
       entry.reason = 'unsupported'
       counts.unsupported++
       return
     }
+    activations.delete(userId)
     counts.valid++
     entry.receivedAt = Date.now()
     entry.reason = undefined
@@ -134,12 +135,19 @@ export function trackPresence(onChange: () => void, history: LastPresence = new 
     onChange()
   }
 
-  // Limit attempts (including failures) in a rolling minute across reconnects.
+  // Each successful activation can bypass the automatic budget once.
   // Every fifth slot prefers offline users. Unused slots go to the other group.
   function nextRequest() {
     const now = Date.now()
-    while (attempts.length && attempts[0] <= now - minute) attempts.shift()
-    if (!friends || attempts.length >= (now < boostedUntil ? 20 : 5)) return
+    if (!friends) return
+    for (const id of activations) {
+      const entry = watched.get(id)
+      if (!entry || !friends.has(id) || entry.poll) continue
+      activations.delete(id)
+      return begin(id, entry, now)
+    }
+    while (attempts.length && attempts[0] <= now - windowMs) attempts.shift()
+    if (attempts.length >= 5) return
     let best: string | undefined
     let rank = Infinity
     let oldest = Infinity
@@ -147,10 +155,9 @@ export function trackPresence(onChange: () => void, history: LastPresence = new 
       if (!friends.has(id) || e.poll) continue
       const last = Math.max(e.receivedAt ?? -Infinity, e.attempted ?? -Infinity, e.requestedAt ?? -Infinity)
       const offline = e.state === 'offline'
-      if (offline && now < boostedUntil) continue
+      if (offline && now < deferOfflineUntil) continue
       if (!e.priority && now - last < (offline ? 30 : e.silentAt !== undefined ? 5 : 10) * minute) continue
-      const score = urgent.has(id) ? 0 :
-        offline && slot % 5 === 4 ? 1 : e.priority ? 2 : offline ? 4 : 3
+      const score = offline && slot % 5 === 4 ? 1 : e.priority ? 2 : offline ? 4 : 3
       if (score < rank || (score === rank && last < oldest)) {
         best = id
         rank = score
@@ -158,16 +165,18 @@ export function trackPresence(onChange: () => void, history: LastPresence = new 
       }
     }
     if (!best) return
-    const id = best
-    urgent.delete(id)
-    const entry = watched.get(id)!
+    attempts.push(now)
+    history.saveWindow?.(attempts)
+    slot++
+    return begin(best,watched.get(best)!,now)
+  }
+
+  function begin(id:string, entry:Entry, now:number) {
     const poll: Entry['poll'] = {}
     entry.poll = poll
     history.attempted?.(id, now)
     entry.attempted = now
     entry.priority = false
-    attempts.push(now)
-    slot++
     return { id, complete(success: boolean) {
       if (watched.get(id) !== entry || !friends?.has(id)) return
       if (success) {
@@ -197,10 +206,10 @@ export function trackPresence(onChange: () => void, history: LastPresence = new 
   }
 
   function forget(id: string) {
-    urgent.delete(id)
+    activations.delete(id)
     history.delete(id)
     if (watched.delete(id)) onChange()
   }
 
-  return { watch, setFriends, receive, getPresence, forget, nextRequest, getDiagnostics, takeMetrics }
+  return { activate, watch, setFriends, receive, getPresence, forget, nextRequest, getDiagnostics, takeMetrics }
 }
