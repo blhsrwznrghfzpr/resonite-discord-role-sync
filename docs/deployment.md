@@ -2,12 +2,14 @@
 
 Linux ARM64 向けのイメージを GitHub Container Registry（GHCR）から配信します。GitHub Actions が配信する版を指定し、サーバー側のタイマーがその版を適用します。
 
-## リリース
+## 自動リリース
 
-1. [Build ARM64 image](https://github.com/blhsrwznrghfzpr/resonite-discord-role-sync/actions/workflows/build.yml) で対象の `main` コミットが成功したことを確認します。PR ではテストまで行い、`main` への反映後に `ghcr.io/blhsrwznrghfzpr/resonite-discord-role-sync:sha-<コミットSHA>` を公開します。
-2. [Deploy Production](https://github.com/blhsrwznrghfzpr/resonite-discord-role-sync/actions/workflows/deploy.yml) の **Run workflow** で `main` を選びます。CLI ではリポジトリ内で `gh workflow run deploy.yml --ref main` を実行します。
-3. 実行開始時のコミットが現在の `main` と一致し、イメージのリビジョンも一致すると、そのイメージに `production` タグが付きます。Actions の実行サマリーにダイジェストが表示されます。
-4. サーバーが約1分ごとにタグを確認します。初回のみ下記のタイマー設定が必要です。更新後はサーバーで稼働版を確認します。
+**`main` へのマージや直接の push で本番配信が始まります。** リリースしたい時間にマージしてください。ドキュメントだけの変更も対象です。
+
+1. PR の作成・更新時は [Test](https://github.com/blhsrwznrghfzpr/resonite-discord-role-sync/actions/workflows/test.yml) が Python の単体テスト、Node.js 24 での型チェックと自動テストを実行します。Docker ビルドや公開は行いません。同じ PR に追加の push があると古いテストをキャンセルします。
+2. `main` の更新時は [Release](https://github.com/blhsrwznrghfzpr/resonite-discord-role-sync/actions/workflows/release.yml) が ARM64 イメージをビルドし、テストと起動確認を経て `sha-<コミットSHA>` タグで GHCR に公開します。
+3. 公開したイメージのダイジェストとリビジョンを検証し、対象コミットが最新の `main` と一致すれば、同じイメージに自動で `production` タグを付けます。更新が重なった場合は最新の `main` の実行結果を確認してください。
+4. サーバー起動の約1分後にタグを確認し、以降は前回の確認処理が終了してから約30分後に再確認します。Actions の成功はタグの検証までを示します。実行サマリーのダイジェストを控え、サーバーで稼働版を確認してください。
 
 ### 稼働版の確認
 
@@ -40,6 +42,24 @@ sudo systemctl enable --now "role-sync-update@$USER.timer"
 ```
 
 [更新スクリプト](../deploy/update.py) は `compose.yaml` の `build: .` をダイジェスト固定の `image:` に置き換えます。`.env`、`compose.override.yaml`、`data/` は維持します。サーバー上で `git pull` により Compose を上書きしないでください。更新スクリプトと systemd の設定ファイルはイメージ更新の対象外です。
+
+## 既存の1分間隔のタイマーを変更する
+
+イメージの更新ではタイマーは変わりません。旧版の標準設定を使用している場合は、Bot の管理ユーザーで次の操作を1回実行します。サーバーの再起動は不要です。
+
+```sh
+cd ~/resonite-discord-role-sync
+sed -i 's/^OnUnitInactiveSec=60s$/OnUnitInactiveSec=30min/;s/every minute for/every 30 minutes for/' deploy/role-sync-update@.timer
+sudo install -m 644 deploy/role-sync-update@.timer /etc/systemd/system/
+sudo systemctl daemon-reload
+sudo systemctl restart "role-sync-update@$USER.timer"
+systemctl show "role-sync-update@$USER.timer" -p TimersMonotonic
+systemctl list-timers --all "role-sync-update@$USER.timer"
+```
+
+`OnBootSec` が `1min`、`OnUnitInactiveSec` が `30min` であることと、次回の実行予定を確認します。起動後1分以上経っている場合、タイマーの再起動直後に確認が走り、新版があれば適用されることがあります。
+
+次の確認を待たずに最新版を適用するには `sudo systemctl start "role-sync-update@$USER.service"` を実行します。
 
 ## 失敗した場合
 
