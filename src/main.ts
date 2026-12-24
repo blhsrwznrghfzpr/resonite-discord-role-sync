@@ -1,13 +1,14 @@
-import { presenceStore } from './presence-store.ts'
+import { delivery } from './delivery.ts'
+import { presenceStore, usernameStore } from './presence-store.ts'
 import { listDestination, listReply, type ListKind } from './list.ts'
 import { debugListReply } from './debug-list.ts'
 import { readFileSync } from 'node:fs'
 import { DatabaseSync } from 'node:sqlite'
-import { Client, Events, GatewayIntentBits, MessageFlags,
+import { Client, Routes, Events, GatewayIntentBits, MessageFlags,
   type ButtonInteraction, type ChatInputCommandInteraction, type Guild } from 'discord.js'
 import { pino } from 'pino'
 import { z } from 'zod'
-import { changes, target, type Link } from './policy.ts'
+import { target, type Link } from './policy.ts'
 import { createResoniteClient, uid } from './resonite/index.ts'
 import { displayRoles, DisplayRoleError } from './roles.ts'
 import { canDebug, debugAccount, notice, displayName, actionReply, statusReply } from './replies.ts'
@@ -33,26 +34,17 @@ const bot = new Client({ intents: [GatewayIntentBits.Guilds] })
 let dirty = true
 const token = env.RESONITE_SESSION_TOKEN ?? readFileSync('data/token','utf8').trim()
 const res = createResoniteClient({
-  userId: env.RESONITE_USER_ID, token, log, history: presenceStore(db), onChange: () => { dirty = true }
+  userId: env.RESONITE_USER_ID, token, log, history: presenceStore(db), names: usernameStore(db), onChange: () => { dirty = true }
 })
-const memberChecks = new Map<string, number>()
-const syncedAt = new Map<string, number>()
-const unknown = new Map<string, number>()
-// Only log aggregate counts. Individual timestamps stay in memory for /debug.
 const metricsTimer = setInterval(() => {
   const metrics = res.takeMetrics()
   if (!metrics.watched && !metrics.sent && !metrics.valid) return
-  const now = Date.now()
-  let clear = 0
-  for (const expiry of unknown.values()) if (now >= expiry) clear++
-  log.info({ ...metrics, hold: unknown.size - clear, clear }, 'Presence diagnostics')
+  log.info(metrics, 'Presence diagnostics')
 }, 60000).unref()
 const { get, all, enable, disable } = registrations(db, res.requestFriend, previous => {
   if (previous) {
     res.forget(previous.res)
-    unknown.delete(previous.discord)
-    syncedAt.delete(previous.discord)
-    memberChecks.delete(previous.discord)
+    output.invalidate(previous)
   }
   dirty = true
 })
@@ -60,15 +52,10 @@ const selectGuild = guildSelector(db)
 let activeGuild: Guild | undefined
 
 function desired(link: Link) {
-  const id = link.discord
-  const expiry = unknown.get(id) ?? Date.now() + 300000
-  const presence = res.getPresence(link.res)
-  const result = target(link, presence, Date.now() >= expiry)
-  if (link.enabled && presence.mutual !== false && !presence.state) {
-    unknown.set(id, expiry)
-  } else unknown.delete(id)
-  return result
+  return target(link, res.getPresence(link.res))
 }
+const output = delivery(db, get, desired, () => log.warn('Member sync failed; will retry'))
+const { syncedAt } = output
 
 async function handle(i: ChatInputCommandInteraction) {
   const action = i.commandName
@@ -88,7 +75,7 @@ async function handle(i: ChatInputCommandInteraction) {
     debug.addFields(debugAccount(await displayName(link.res, res.getUsername), link.res))
     if (!link.enabled) return debug.setDescription('同期停止中')
     if (res.getPresence(link.res).mutual === false) return debug.setDescription('相互フレンド未成立')
-    return debug.setDescription(statusText(desired(link), res.getDiagnostics(link.res), unknown.get(member.id)))
+    return debug.setDescription(statusText(desired(link), res.getDiagnostics(link.res)))
   }
   const link = get(id)
   if (!link) return notice('未登録です。/enable で登録できます。')
@@ -98,9 +85,9 @@ async function handle(i: ChatInputCommandInteraction) {
 
 function renderList(i: ButtonInteraction | ChatInputCommandInteraction, kind: ListKind, page: number) {
   if (kind === 'debug-list') {
-    return debugListReply(i.user.id, page, i.memberPermissions, { all, res, unknown, syncedAt, memberChecks })
+    return debugListReply(i.user.id, page, i.memberPermissions, { all, res, syncedAt })
   }
-  return listReply(i.user.id, page, all, res, memberChecks)
+  return listReply(i.user.id, page, all, res, syncedAt)
 }
 
 bot.on(Events.InteractionCreate, async i => {
@@ -148,15 +135,25 @@ bot.on(Events.InteractionCreate, async i => {
 bot.on(Events.Error, () => log.warn('Discord connection error'))
 let busy = false
 let nextCheck = 0
+let nextRoleRead = 0
+let retryRoles = 0
 async function reconcile(guild: Guild) {
-  if (busy || !bot.isReady() || (!dirty && Date.now() < nextCheck)) return
+  if (busy || Date.now() < retryRoles || !bot.isReady()) return
+  if (dirty || Date.now() >= nextCheck) {
+    dirty = false
+    nextCheck = Date.now() + 60000
+    output.schedule(all(), link => res.getDiagnostics(link.res).reason === 'saved')
+  }
+  if (!output.hasWork() && Date.now() < nextRoleRead) return
   busy = true
-  dirty = false
-  nextCheck = Date.now() + 60000
   try {
+    if (Date.now() >= nextRoleRead) {
+      await guild.roles.fetch()
+      nextRoleRead = Date.now() + 1800000
+    }
     const ids = await resolveRoles({
       guildId: guild.id,
-      roles: await guild.roles.fetch(),
+      roles: guild.roles.cache,
       hasOverride: id => guild.channels.cache.some(c =>
         'permissionOverwrites' in c && c.permissionOverwrites.cache.has(id)),
       create: async options => {
@@ -165,31 +162,18 @@ async function reconcile(guild: Guild) {
         return role
       }
     })
-    const { online, offline } = ids
-    members: for (const link of all()) {
-      try {
-        const goal = desired(link)
-        if (goal === 'hold' && !res.getPresence(link.res).mutual) continue
-        const member = await guild.members.fetch({user: link.discord, force: true})
-        if (link.enabled && get(link.discord)?.res === link.res) memberChecks.set(link.discord, Date.now())
-        if (goal === 'hold') continue
-        const plan = changes(goal, new Set(member.roles.cache.keys()), online, offline)
-        for (const step of plan) {
-          const latest = get(link.discord)
-          if (!latest || latest.res !== link.res || desired(latest) !== goal) continue members
-          if (step.add) await member.roles.add(step.id)
-          else await member.roles.remove(step.id)
-        }
-        const current = get(link.discord)
-        if ((goal === 'online' || goal === 'offline') && current?.res === link.res && desired(current) === goal) {
-          syncedAt.set(link.discord, Date.now())
-        }
-      } catch (error) {
-        if (error instanceof Error && 'code' in error && error.code === 10007) memberChecks.delete(link.discord)
-        log.warn('Member sync failed; will retry')
+    await output.flush(ids, async (user, role, add) => {
+      const display = guild.roles.cache.get(role)
+      if (!display?.editable || display.permissions.bitfield !== 0n ||
+          guild.channels.cache.some(c => 'permissionOverwrites' in c && c.permissionOverwrites.cache.has(role))) {
+        throw new DisplayRoleError('Unsafe display role')
       }
-    }
+      const route = Routes.guildMemberRole(guild.id,user,role)
+      if (add) await bot.rest.put(route)
+      else await bot.rest.delete(route)
+    })
   } catch (error) {
+    retryRoles = Date.now() + 60000
     if (error instanceof DisplayRoleError) log.error(error.message)
     else log.warn('Role check or creation failed. Check Manage Roles permission. Will retry.')
   }

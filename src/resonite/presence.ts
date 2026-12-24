@@ -10,99 +10,96 @@ export function classify(value: string): State | undefined {
 export type PresenceDiagnostics = {
   requestedAt?: number
   receivedAt?: number
-  reason?: 'expired' | 'unsupported' | 'disconnected' | 'inferredOffline' | 'savedOffline'
-}
-
-export const pollInterval = 10 * 60_000
-// Allow the next contact refresh and sequential status requests to finish.
-const maxAge = pollInterval + 90_000
-const notificationWindow = 15_000
-type Entry = PresenceDiagnostics & { restoredAt?: number, state?: State, poll?: { inferAt?: number } }
-
-function resetSilence(entry: Entry) {
-  entry.poll = undefined
-  if (entry.reason === 'inferredOffline') {
-    entry.state = undefined
-    entry.reason = undefined
-  }
-}
-
-function counters() {
-  return { sent: 0, sendFailed: 0, valid: 0, unsupported: 0, malformed: 0, expired: 0 }
+  reason?: 'unsupported' | 'disconnected' | 'inferredOffline' | 'saved' | 'silent'
 }
 
 export type LastPresence = {
   get(id: string): State | undefined
   set(id: string, state: State): void
   delete(id: string): void
+  lastAttempt?(id:string): number | undefined
+  attempted?(id:string, at:number): void
 }
 
-export function trackPresence(onChange: () => void, history?: LastPresence) {
+type Entry = PresenceDiagnostics & {
+  state?: State
+  poll?: { deadline?: number }
+  silentAt?: number
+  priority?: boolean
+  attempted?: number
+}
+
+function cancel(entry: Entry) {
+  entry.poll = undefined
+  entry.silentAt = undefined
+}
+
+function counters() {
+  return { sent:0, sendFailed:0, valid:0, unsupported:0, malformed:0 }
+}
+
+export function trackPresence(onChange: () => void, history: LastPresence = new Map()) {
   let friends: Set<string> | undefined
   const watched = new Map<string, Entry>()
   let counts = counters()
+  const minute = 60000
+  const attempts: number[] = []
+  let boostedUntil = 0
+  let boostAllowed = 0
+  let slot = 0
+  const urgent = new Set<string>()
 
   function watch(ids: readonly string[]) {
     const allowed = new Set(ids)
     let added = false
     for (const id of allowed) {
-      if (!watched.has(id)) {
-        watched.set(id, {})
-        added = true
-      }
+      if (watched.has(id)) continue
+      if (friends) urgent.add(id)
+      const state = history.get(id)
+      const attempted = history.lastAttempt?.(id) ?? (state === 'offline' ? Date.now() : undefined)
+      watched.set(id, {state, attempted, reason:state ? 'saved' : undefined, priority:state !== 'offline'})
+      added = true
     }
     const now = Date.now()
     for (const [id, entry] of watched) {
-      if (!allowed.has(id)) {
-        forget(id)
-        continue
+      if (!allowed.has(id)) { forget(id); continue }
+      if (entry.poll?.deadline === undefined || now < entry.poll.deadline) continue
+      entry.poll = undefined
+      if (now - entry.requestedAt! > minute) { cancel(entry); continue }
+      if (entry.state === 'offline') continue
+      if (entry.silentAt === undefined) {
+        entry.silentAt = entry.requestedAt
+        entry.reason = 'silent'
+      } else if (entry.requestedAt! - entry.silentAt >= 5 * minute) {
+        entry.state = 'offline'
+        entry.reason = 'inferredOffline'
+        entry.silentAt = undefined
+        history.set(id, 'offline')
+        onChange()
       }
-      const previous = entry.state
-      const inferred = entry.reason === 'inferredOffline'
-      const updated = entry.reason === 'savedOffline' ? entry.restoredAt :
-        inferred ? entry.requestedAt : entry.receivedAt
-      if (entry.state && updated !== undefined && now - updated > maxAge) {
-        entry.state = undefined
-        entry.reason = 'expired'
-        counts.expired++
-      }
-      // A logged-out client may not answer. Only an acknowledged, unanswered
-      // request can infer offline. Silence between scheduled polls is normal.
-      if (entry.poll?.inferAt !== undefined && now >= entry.poll.inferAt) {
-        entry.poll = undefined
-        if (entry.requestedAt !== undefined && now - entry.requestedAt <= maxAge) {
-          entry.state = 'offline'
-          entry.reason = 'inferredOffline'
-          history?.set(id, 'offline')
-        }
-      }
-      if (previous !== entry.state) onChange()
     }
     return added
   }
 
   function setFriends(current: Set<string> | undefined) {
+    const recovery = !friends && current
+    if (recovery && Date.now() >= boostAllowed) {
+      boostedUntil = Date.now() + 5 * minute
+      boostAllowed = Date.now() + 30 * minute
+    }
     friends = current
     for (const [id, entry] of watched) {
       if (!current) {
-        resetSilence(entry)
-        entry.state = undefined
+        cancel(entry)
         entry.reason = 'disconnected'
       } else if (!current.has(id)) {
-        history?.delete(id)
-        watched.set(id, {})
+        history.delete(id)
+        watched.set(id, {priority:true})
+      } else if (recovery) {
+        entry.priority = entry.state !== 'offline'
+        if (entry.reason === 'disconnected') entry.reason = entry.state ? 'saved' : undefined
       }
     }
-    onChange()
-  }
-
-  // Restore only after confirming mutual friendship. Never invent a notification time.
-  function restoreOffline(id: string) {
-    const entry = watched.get(id)
-    if (!entry || !friends?.has(id) || entry.state || history?.get(id) !== 'offline') return
-    entry.state = 'offline'
-    entry.reason = 'savedOffline'
-    entry.restoredAt = Date.now()
     onChange()
   }
 
@@ -112,31 +109,76 @@ export function trackPresence(onChange: () => void, history?: LastPresence) {
       counts.malformed++
       if (raw && typeof raw === 'object' && 'userId' in raw && typeof raw.userId === 'string') {
         const entry = watched.get(raw.userId)
-        if (entry) {
-          if (entry.reason === 'inferredOffline') history?.delete(raw.userId)
-          resetSilence(entry)
-          onChange()
-        }
+        if (entry) cancel(entry)
       }
       return
     }
     const { userId, onlineStatus } = event.data
     const entry = watched.get(userId)
     if (!entry || !friends?.has(userId)) return
-    const previous = entry.state
-    resetSilence(entry)
-    entry.state = classify(onlineStatus)
-    if (entry.state) {
-      entry.receivedAt = Date.now()
-      entry.reason = undefined
-      history?.set(userId, entry.state)
-      counts.valid++
-    } else {
-      history?.delete(userId)
+    cancel(entry)
+    urgent.delete(userId)
+    const state = classify(onlineStatus)
+    if (!state) {
       entry.reason = 'unsupported'
       counts.unsupported++
+      return
     }
-    if (previous !== entry.state) onChange()
+    counts.valid++
+    entry.receivedAt = Date.now()
+    entry.reason = undefined
+    entry.priority = false
+    if (state === entry.state) return
+    entry.state = state
+    history.set(userId, state)
+    onChange()
+  }
+
+  // Limit attempts (including failures) in a rolling minute across reconnects.
+  // Every fifth slot prefers offline users. Unused slots go to the other group.
+  function nextRequest() {
+    const now = Date.now()
+    while (attempts.length && attempts[0] <= now - minute) attempts.shift()
+    if (!friends || attempts.length >= (now < boostedUntil ? 20 : 5)) return
+    let best: string | undefined
+    let rank = Infinity
+    let oldest = Infinity
+    for (const [id, e] of watched) {
+      if (!friends.has(id) || e.poll) continue
+      const last = Math.max(e.receivedAt ?? -Infinity, e.attempted ?? -Infinity, e.requestedAt ?? -Infinity)
+      const offline = e.state === 'offline'
+      if (offline && now < boostedUntil) continue
+      if (!e.priority && now - last < (offline ? 30 : e.silentAt !== undefined ? 5 : 10) * minute) continue
+      const score = urgent.has(id) ? 0 :
+        offline && slot % 5 === 4 ? 1 : e.priority ? 2 : offline ? 4 : 3
+      if (score < rank || (score === rank && last < oldest)) {
+        best = id
+        rank = score
+        oldest = last
+      }
+    }
+    if (!best) return
+    const id = best
+    urgent.delete(id)
+    const entry = watched.get(id)!
+    const poll: Entry['poll'] = {}
+    entry.poll = poll
+    history.attempted?.(id, now)
+    entry.attempted = now
+    entry.priority = false
+    attempts.push(now)
+    slot++
+    return { id, complete(success: boolean) {
+      if (watched.get(id) !== entry || !friends?.has(id)) return
+      if (success) {
+        entry.requestedAt = Date.now()
+        poll.deadline = entry.requestedAt + 15000
+        counts.sent++
+      } else {
+        counts.sendFailed++
+        if (entry.poll === poll) { cancel(entry); entry.priority = true }
+      }
+    }}
   }
 
   function getPresence(id: string): Presence {
@@ -148,27 +190,6 @@ export function trackPresence(onChange: () => void, history?: LastPresence) {
     return { requestedAt, receivedAt, reason }
   }
 
-  function startRequest(id: string, fullRefresh: boolean) {
-    const entry = watched.get(id)
-    if (!entry || !friends?.has(id)) return
-    if (!fullRefresh && (entry.requestedAt !== undefined || entry.state !== undefined)) return
-    // ReceiveStatusUpdate can precede the hub acknowledgement. A notification
-    // detaches this poll so a late acknowledgement cannot override it.
-    const poll: Entry['poll'] = {}
-    entry.poll = poll
-    return (success: boolean) => {
-      if (watched.get(id) !== entry || !friends?.has(id)) return
-      if (success) {
-        entry.requestedAt = Date.now()
-        poll.inferAt = entry.requestedAt + notificationWindow
-        counts.sent++
-      } else {
-        resetSilence(entry)
-        counts.sendFailed++
-      }
-    }
-  }
-
   function takeMetrics() {
     const metrics = { watched: watched.size, ...counts }
     counts = counters()
@@ -176,12 +197,10 @@ export function trackPresence(onChange: () => void, history?: LastPresence) {
   }
 
   function forget(id: string) {
-    const entry = watched.get(id)
-    history?.delete(id)
-    watched.delete(id)
-    if (entry?.state) onChange()
+    urgent.delete(id)
+    history.delete(id)
+    if (watched.delete(id)) onChange()
   }
 
-  return { watch, setFriends, restoreOffline, receive, getPresence, forget, isWatched: (id: string) => watched.has(id),
-    startRequest, getDiagnostics, takeMetrics }
+  return { watch, setFriends, receive, getPresence, forget, nextRequest, getDiagnostics, takeMetrics }
 }

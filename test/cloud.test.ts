@@ -62,7 +62,7 @@ test('reconnect polls enabled mutual friends immediately and ignores unrelated u
   assert.deepEqual(client.getPresence('U-b'),{mutual:true,state:undefined})
   assert.deepEqual(client.getPresence('U-c'),{mutual:false,state:undefined})
   disconnect()
-  assert.deepEqual(client.getPresence('U-a'),{mutual:undefined,state:undefined})
+  assert.deepEqual(client.getPresence('U-a'),{mutual:undefined,state:'online'})
   assert.equal(client.getDiagnostics('U-a').reason, 'disconnected')
   await client.refresh(['U-a'])
   assert.equal(calls.length,2)
@@ -84,75 +84,12 @@ test('reconnect polls enabled mutual friends immediately and ignores unrelated u
   await client.refresh(['U-a'])
   emit({userId:'U-a',onlineStatus:'Online'})
   friends = []
-  now += 600000
+  now += 1800000
   await client.refresh(['U-a'])
   assert.deepEqual(client.getPresence('U-a'),{mutual:false,state:undefined})
 })
 
-test('ten-minute sweeps, immediate push updates and no extra requests for existing members', async t => {
-  let now = 0
-  let reads = 0
-  let dirty = false
-  let emit!: (status: unknown) => void
-  const calls: string[] = []
-  const hub = {
-    on(_key: string, fn: typeof emit) { emit = fn },
-    onclose() {}, async start() {}, async stop() {},
-    async invoke(method: string, id: string) {
-      assert.equal(method, 'RequestStatus')
-      calls.push(id)
-      // The hub can deliver the event before the invocation completes.
-      emit({userId:id, onlineStatus:'Online'})
-    }
-  }
-  t.mock.method(Date, 'now', () => now)
-  t.mock.method(HubConnectionBuilder.prototype, 'build', () => hub)
-  t.mock.method(globalThis, 'fetch', async (_url: string, init: RequestInit) => {
-    if (init.method === 'PATCH') return new Response(null, {status:204})
-    reads++
-    return Response.json(['U-a','U-b'].map(id => ({id, contactStatus:'Accepted', isAccepted:true})))
-  })
-  const client = createResoniteClient({...options, onChange() { dirty = true }})
-  t.after(() => client.stop())
-  const ids = ['U-a']
-  await client.refresh(ids)
-  for (now = 2000; now < 600000; now += 2000) {
-    if (now === 300000) ids.push('U-b')
-    await client.refresh(ids)
-    if (now === 200000) {
-      dirty = false
-      emit({userId:'U-a', onlineStatus:'Away'})
-      assert.equal(client.getDiagnostics('U-a').receivedAt, now)
-      assert.equal(dirty, false)
-    }
-    if (now === 240000) {
-      dirty = false
-      emit({userId:'U-a',onlineStatus:'Offline'})
-      assert.ok(dirty)
-    }
-    if (now === 540000) emit({userId:'U-a',onlineStatus:'Busy'})
-    assert.equal(client.getPresence('U-a').state, now >= 240000 && now < 540000 ? 'offline' : 'online')
-    if (now < 300000) {
-      assert.equal(reads, 1)
-      assert.equal(calls.length, 1)
-    }
-  }
-  assert.equal(reads, 2)
-  assert.deepEqual(calls, ['U-a','U-b'])
-  await client.refresh(ids)
-  assert.equal(reads, 3)
-  assert.deepEqual(calls, ['U-a','U-b','U-a','U-b'])
-  now += 599999
-  await client.refresh(ids)
-  assert.equal(client.getPresence('U-a').state, 'online')
-  assert.equal(reads, 3)
-  now++
-  await client.refresh(ids)
-  assert.equal(reads, 4)
-  assert.deepEqual(calls, ['U-a','U-b','U-a','U-b','U-a','U-b'])
-})
-
-test('a silent successful poll triggers an offline role change, then login replaces it', async t => {
+test('a second silent successful poll triggers an offline role change, then login replaces it', async t => {
   let now = 0
   let dirty = false
   let emit!: (status: unknown) => void
@@ -169,16 +106,21 @@ test('a silent successful poll triggers an offline role change, then login repla
       Response.json([{id:link.res,contactStatus:'Accepted',isAccepted:true}]))
   const client = createResoniteClient({...options, onChange() { dirty = true }})
   t.after(() => client.stop())
-  const goal = () => target(link, client.getPresence(link.res), false)
+  const goal = () => target(link, client.getPresence(link.res))
   await client.refresh([link.res])
   assert.equal(goal(), 'hold')
   dirty = false
   now += 16000
   await client.refresh([link.res])
+  assert.equal(goal(),'hold')
+  now = 300000
+  await client.refresh([link.res])
+  now += 16000
+  await client.refresh([link.res])
   assert.ok(dirty)
-  assert.deepEqual(changes(goal(), new Set(), 'on', 'off'), [{id:'off',add:true}])
+  assert.equal(goal(),'offline')
   emit({userId:link.res,onlineStatus:'Online'})
-  assert.deepEqual(changes(goal(), new Set(['off']), 'on', 'off'), [{id:'off',add:false},{id:'on',add:true}])
+  assert.deepEqual(changes(goal(), 'on', 'off'), [{id:'off',add:false},{id:'on',add:true}])
 })
 
 test('a missing hub acknowledgement times out and cannot turn a failed poll into offline', async t => {
@@ -296,6 +238,11 @@ test('restart and reconnect defer offline users, while re-enable polls only the 
   emit({userId:'U-a',onlineStatus:'Busy'})
   emit({userId:'U-b',onlineStatus:'Invisible'})
   now += 16000
+  await tick()
+  now = 300000
+  await tick()
+  assert.deepEqual(calls.splice(0), ['U-c'])
+  now += 16000
   await tick() // U-c inferred offline
   await client.stop()
   client = boot()
@@ -304,7 +251,7 @@ test('restart and reconnect defer offline users, while re-enable polls only the 
   })
   await tick()
   assert.deepEqual(calls.splice(0), ['U-a'])
-  assert.equal(client.getPresence('U-a').state, undefined)
+  assert.equal(client.getPresence('U-a').state, 'online')
   for (const id of ids.slice(1)) {
     assert.equal(client.getPresence(id).state, 'offline')
     assert.equal(client.getDiagnostics(id).requestedAt, undefined)
@@ -327,82 +274,53 @@ test('restart and reconnect defer offline users, while re-enable polls only the 
   assert.deepEqual(calls.splice(0), ['U-a','U-c'])
   now += 250000
   await tick()
-  assert.deepEqual(calls, ids)
-})
-
-test('a due sweep includes saved offline friends on reconnect and loop recovery', async t => {
-  let now = 100000
-  let disconnect!: () => void
-  const calls: string[] = []
-  const ids = ['U-a', 'U-b']
-  const hub = {
-    on() {}, onclose(fn: typeof disconnect) { disconnect = fn },
-    async start() {}, async stop() {},
-    async invoke(method: string, id: string) {
-      assert.equal(method, 'RequestStatus')
-      calls.push(id)
-    }
-  }
-  t.mock.method(Date, 'now', () => now)
-  t.mock.method(HubConnectionBuilder.prototype, 'build', () => hub)
-  t.mock.method(globalThis, 'fetch', async (_url: string, init: RequestInit) =>
-    init.method === 'PATCH' ? new Response(null, {status:204}) :
-      Response.json(ids.map(id => ({id,contactStatus:'Accepted',isAccepted:true}))))
-  const history = new Map<string, 'online' | 'offline'>([['U-a','online'], ['U-b','offline']])
-  const client = createResoniteClient({...options, history})
-  t.after(() => client.stop())
-  await client.refresh(ids)
-  assert.deepEqual(calls.splice(0), ['U-a'])
-  now += 599999
-  disconnect()
-  await client.refresh(ids)
-  assert.deepEqual(calls.splice(0), ['U-a'])
-  now++
-  disconnect()
-  await client.refresh(ids)
-  assert.deepEqual(calls.splice(0), ids)
-  await client.refresh(ids)
   assert.deepEqual(calls, [])
-  now += 600001
-  client.interrupt()
-  await client.refresh(ids)
-  assert.deepEqual(calls, ids)
 })
 
-test('an interrupted sweep retries saved offline friends on the next connection', async t => {
-  let now = 0
+
+test('1000 friends share one contact read and fixed budgets even across repeated reconnects', async t => {
+  let now = 0, reads = 0
   let disconnect!: () => void
-  const ids = ['U-a', 'U-b']
+  let emit!: (event: unknown) => void
+  const ids = Array.from({length:1000}, (_,i) => 'U-' + i)
   const calls: string[] = []
   const hub = {
-    on() {}, onclose(fn: typeof disconnect) { disconnect = fn },
+    on(_key:string, cb:typeof emit) { emit = cb },
+    onclose(fn: typeof disconnect) { disconnect = fn },
     async start() {}, async stop() {},
-    async invoke(method: string, id: string) {
-      assert.equal(method, 'RequestStatus')
+    async invoke(method:string, id:string) {
+      assert.equal(method,'RequestStatus')
       calls.push(id)
-      if (now === 600000 && id === 'U-a') throw Error('request failed')
-      if (now === 1206000 && id === 'U-b') disconnect()
+      emit({userId:id, onlineStatus:'Online'})
     }
   }
   t.mock.method(Date, 'now', () => now)
   t.mock.method(HubConnectionBuilder.prototype, 'build', () => hub)
-  t.mock.method(globalThis, 'fetch', async (_url: string, init: RequestInit) =>
-    init.method === 'PATCH' ? new Response(null, {status:204}) :
-      Response.json(ids.map(id => ({id,contactStatus:'Accepted',isAccepted:true}))))
-  const history = new Map<string, 'online' | 'offline'>([['U-a','online'], ['U-b','offline']])
-  const client = createResoniteClient({...options, history})
+  t.mock.method(globalThis,'fetch',async (url:string, init:RequestInit) => {
+    if (init.method === 'PATCH') return new Response(null,{status:204})
+    assert.ok(url.endsWith('/contacts'))
+    reads++
+    return Response.json(ids.map(id => ({id,contactStatus:'Accepted',isAccepted:true,contactUsername:'Member'})))
+  })
+  const client = createResoniteClient(options)
   t.after(() => client.stop())
-  async function check(time: number, expected: string[]) {
-    now = time
-    await client.refresh(ids)
-    assert.deepEqual(calls.splice(0), expected, 'refresh at ' + time)
-  }
-  await check(0, ['U-a'])
-  await check(600000, ['U-a']) // First request aborts the sweep before U-b.
-  await check(604000, []) // Retry backoff
-  await check(606000, ids)
-  await check(608000, [])
-  await check(1206000, ids) // Lost connection during the last invocation
-  await check(1208000, ids)
-  await check(1210000, [])
+  await client.refresh(ids)
+  assert.equal(calls.length,20)
+  assert.equal(await client.getUsername(ids[0]),'Member')
+  assert.equal(reads,1)
+  disconnect()
+  await client.refresh(ids)
+  assert.equal(calls.length,20)
+  now = 300000
+  await client.refresh(ids)
+  assert.equal(calls.length,25)
+  emit({userId:ids[500], onlineStatus:'Offline'})
+  await client.refresh(ids)
+  assert.equal(client.getPresence(ids[500]).state,'offline')
+  assert.equal(calls.length,25)
+  assert.equal(reads,2)
+  now = 1800000
+  await client.refresh(ids)
+  assert.equal(reads,3)
+  assert.equal(calls.length,30)
 })

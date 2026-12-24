@@ -8,8 +8,8 @@ const size = 10
 const labels = { online:'🟢 オンライン', offline:'⚫ オフライン', unknown:'🟡 未確認' }
 const order = { online:0, offline:1, unknown:2 }
 
-export function recentlyChecked(checked: number | undefined, now: number) {
-  return checked !== undefined && now - checked <= 180000
+export function deliveryConfirmed(checked: number | undefined, now: number) {
+  return checked !== undefined && checked > 0 && checked <= now
 }
 
 export function listDestination(customId: string, owner: string, kind: ListKind = 'list') {
@@ -44,7 +44,7 @@ export function listPage<T>(users: T[], page: number) {
 
 export async function listReply(owner: string, page: number, all: () => Link[],
   client: Pick<ResoniteClient, 'contactName' | 'getUsername' | 'getPresence'>,
-  memberChecks: ReadonlyMap<string, number>) {
+  syncedAt: ReadonlyMap<string, number>) {
   function roster() {
     const users = []
     let waiting = false
@@ -52,8 +52,8 @@ export async function listReply(owner: string, page: number, all: () => Link[],
       if (!link.enabled) continue
       const { mutual, state } = client.getPresence(link.res)
       if (mutual === false) continue
-      const checked = memberChecks.get(link.discord)
-      if (!mutual || !recentlyChecked(checked, Date.now())) {
+      const checked = syncedAt.get(link.discord)
+      if (!mutual || !deliveryConfirmed(checked, Date.now())) {
         waiting = true
         continue
       }
