@@ -2,12 +2,14 @@
 
 Linux ARM64 向けのイメージを GitHub Container Registry（GHCR）から配信します。GitHub Actions が配信する版を指定し、サーバー側のタイマーがその版を適用します。
 
-## リリース
+## 自動リリース
 
-1. [Build ARM64 image](https://github.com/blhsrwznrghfzpr/resonite-discord-role-sync/actions/workflows/build.yml) で対象の `main` コミットが成功したことを確認します。PR ではテストまで行い、`main` への反映後に `ghcr.io/blhsrwznrghfzpr/resonite-discord-role-sync:sha-<コミットSHA>` を公開します。
-2. [Deploy Production](https://github.com/blhsrwznrghfzpr/resonite-discord-role-sync/actions/workflows/deploy.yml) の **Run workflow** で `main` を選びます。CLI ではリポジトリ内で `gh workflow run deploy.yml --ref main` を実行します。
-3. 実行開始時のコミットが現在の `main` と一致し、イメージのリビジョンも一致すると、そのイメージに `production` タグが付きます。Actions の実行サマリーにダイジェストが表示されます。
-4. サーバーが約1分ごとにタグを確認します。初回のみ下記のタイマー設定が必要です。更新後はサーバーで稼働版を確認します。
+**`main` へのマージや直接の push で本番配信が始まります。** リリースしたい時間にマージしてください。ドキュメントだけの変更も対象です。
+
+1. PR の作成・更新時は [Test](https://github.com/blhsrwznrghfzpr/resonite-discord-role-sync/actions/workflows/test.yml) が Python の単体テスト、Node.js 24 での型チェックと自動テストを実行します。Docker ビルドや公開は行いません。同じ PR に追加の push があると古いテストをキャンセルします。
+2. `main` の更新時は [Release](https://github.com/blhsrwznrghfzpr/resonite-discord-role-sync/actions/workflows/release.yml) が ARM64 イメージをビルドし、テストと起動確認を経て `sha-<コミットSHA>` タグで GHCR に公開します。
+3. 公開したイメージのダイジェストとリビジョンを検証し、対象コミットが最新の `main` と一致すれば、同じイメージに自動で `production` タグを付けます。更新が重なった場合は最新の `main` の実行結果を確認してください。
+4. サーバー側のタイマーが約1分ごとにタグを確認します。初回のみ下記のタイマー設定が必要です。Actions の成功はタグの検証までを示します。実行サマリーのダイジェストを控え、サーバーで稼働版を確認してください。
 
 ### 稼働版の確認
 
