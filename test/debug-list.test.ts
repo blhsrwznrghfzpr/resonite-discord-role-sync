@@ -17,6 +17,7 @@ function fixture(count: number) {
     links, states, diagnostics,
     all: () => links,
     res: {
+      subscriptionStatus: () => undefined,
       getPresence: (id: string): Presence => states.get(id) ?? {mutual:true, state:'online'},
       getDiagnostics: (id: string) => diagnostics.get(id) ?? {},
       contactName: (id: string) => 'User' + id.slice(2)
@@ -54,6 +55,7 @@ test('diagnoses cached decisions, causes and timestamps from the local cache', t
   assert.deepEqual(view.allowedMentions.parse, [])
   const embed = view.embeds[0].toJSON()
   assert.match(embed.description!, /登録 7人.*hold 3人/)
+  assert.match(embed.description!, /SignalR 購読準備中/)
   assert.match(embed.description!, /オンライン 1人.*オフライン 2人（推定 1人）/)
   assert.match(embed.description!, /相互フレンド未成立 1人.*同期停止中 0人/)
   const rows = embed.fields!

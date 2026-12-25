@@ -43,7 +43,7 @@ const res = createResoniteClient({
 })
 const metricsTimer = setInterval(() => {
   const metrics = res.takeMetrics()
-  if (!metrics.watched && !metrics.sent && !metrics.valid) return
+  if (!metrics.watched && !metrics.sent && !metrics.valid && !metrics.listenOk && !metrics.listenFailed) return
   log.info(metrics, 'Presence diagnostics')
 }, 60000).unref()
 const { get, all, enable, disable } = registrations(db, res.requestFriend, (previous, activated) => {

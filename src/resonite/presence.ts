@@ -24,9 +24,12 @@ export type LastPresence = {
   attempted?(id:string, at:number): void
 }
 
+type Poll = { deadline?: number, automatic:boolean }
 type Entry = PresenceDiagnostics & {
   state?: State
-  poll?: { deadline?: number, automatic:boolean }
+  poll?: Poll
+  responseWindow?: Poll
+  buffered?: { state: State, at: number }
   eligibleSince?: number
   silentAt?: number
   priority?: boolean
@@ -39,7 +42,7 @@ function cancel(entry: Entry) {
 }
 
 function counters() {
-  return { sent:0, sendFailed:0, valid:0, unsupported:0, malformed:0 }
+  return { sent:0, sendFailed:0, valid:0, outsidePoll:0, replayed:0, unsupported:0, malformed:0 }
 }
 
 export function trackPresence(onChange: () => void, history: LastPresence = new Map(), metrics?: Metrics) {
@@ -52,7 +55,7 @@ export function trackPresence(onChange: () => void, history: LastPresence = new 
   let lastAutomatic = history.lastAutomatic?.() ?? -Infinity
   let deferOfflineUntil = 0
 
-  // Both automatic contact reads and status requests use the same spacing.
+  // Contact reads, subscriptions and automatic status requests share one slot.
   function reserveAutomatic() {
     const now = Date.now()
     if (now - lastAutomatic < minimumSpacing) return false
@@ -109,6 +112,8 @@ export function trackPresence(onChange: () => void, history: LastPresence = new 
       else entry.eligibleSince ??= now
       if (!current) {
         cancel(entry)
+        entry.buffered = undefined
+        entry.responseWindow = undefined
         entry.reason = 'disconnected'
       } else if (!current.has(id)) {
         history.delete(id)
@@ -116,6 +121,12 @@ export function trackPresence(onChange: () => void, history: LastPresence = new 
       } else if (recovery) {
         entry.priority = entry.state !== 'offline'
         if (entry.reason === 'disconnected') entry.reason = entry.state ? 'saved' : undefined
+        const buffered = entry.buffered
+        entry.buffered = undefined
+        if (buffered && now - buffered.at < minute) {
+          counts.replayed++
+          apply(id, entry, buffered.state, buffered.at)
+        }
       }
     }
     onChange()
@@ -133,20 +144,32 @@ export function trackPresence(onChange: () => void, history: LastPresence = new 
     }
     const { userId, onlineStatus } = event.data
     const entry = watched.get(userId)
-    if (!entry || !friends?.has(userId)) return
-    // SignalR uses one event for pushes and poll responses; attribution is approximate.
-    const poll = entry.poll
-    const responding = poll && (poll.deadline === undefined || Date.now() < poll.deadline)
-    cancel(entry)
+    if (!entry || (friends && !friends.has(userId))) return
     const state = classify(onlineStatus)
     if (!state) {
+      cancel(entry)
       entry.reason = 'unsupported'
       counts.unsupported++
       return
     }
+    if (!friends) {
+      // Keep only the latest normalized state until mutual consent is known.
+      entry.buffered = {state, at:Date.now()}
+      return
+    }
+    apply(userId, entry, state, Date.now())
+  }
+
+  function apply(userId:string, entry:Entry, state:State, at:number) {
+    // An accepted notification cancels inference immediately. Keep the window
+    // for attribution because one request can produce multiple notifications.
+    const poll = entry.responseWindow
+    const responding = poll && (poll.deadline === undefined || at < poll.deadline)
+    cancel(entry)
     activations.delete(userId)
     counts.valid++
-    entry.receivedAt = Date.now()
+    if (!responding) counts.outsidePoll++
+    entry.receivedAt = at
     entry.reason = undefined
     entry.priority = false
     if (state === entry.state) return
@@ -180,7 +203,7 @@ export function trackPresence(onChange: () => void, history: LastPresence = new 
   }
 
   // Explicit activation bypasses the automatic interval once.
-  function nextRequest() {
+  function nextRequest(deferRoutine = false) {
     const now = Date.now()
     if (!friends) return
     for (const id of activations) {
@@ -204,18 +227,19 @@ export function trackPresence(onChange: () => void, history: LastPresence = new 
         earliest = due
       }
     }
-    if (!best || !reserveAutomatic()) return
+    if (!best || (deferRoutine && rank !== 0) || !reserveAutomatic()) return
     return begin(best,watched.get(best)!,now,true)
   }
 
   function begin(id:string, entry:Entry, now:number, automatic:boolean) {
     const poll: Entry['poll'] = {automatic}
     entry.poll = poll
+    entry.responseWindow = poll
     history.attempted?.(id, now)
     metrics?.count(automatic ? 'auto' : 'manual')
     entry.attempted = now
     entry.priority = false
-    return { id, complete(success: boolean) {
+    return { id, automatic, complete(success: boolean) {
       if (watched.get(id) !== entry || !friends?.has(id)) return
       if (success) {
         entry.requestedAt = Date.now()
@@ -223,6 +247,7 @@ export function trackPresence(onChange: () => void, history: LastPresence = new 
         counts.sent++
       } else {
         counts.sendFailed++
+        if (entry.responseWindow === poll) entry.responseWindow = undefined
         if (entry.poll === poll) { cancel(entry); entry.priority = true }
       }
     }}

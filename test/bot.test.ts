@@ -10,13 +10,18 @@ test('bot command and push path writes only the two roles with no member reads',
   let bot!: Client
   let emit!: (event:unknown)=>void
   let reads = 0, polls = 0
+  const subscriptions: string[] = []
   const writes: string[] = []
-  t.mock.timers.enable({apis:['setInterval']})
+  t.mock.timers.enable({apis:['setInterval','Date'],now:Date.parse('2026-01-01T00:00:00Z')})
   t.mock.method(Client.prototype,'login',async function(this:Client) { bot = this })
   t.mock.method(HubConnectionBuilder.prototype,'build',()=>({
     on(_key:string, fn:typeof emit) { emit = fn },
     onclose() {}, async start() {}, async stop() {},
-    async invoke(method:string) {
+    async invoke(method:string, id:string) {
+      if (method === 'ListenOnContact') {
+        subscriptions.push(id)
+        return
+      }
       assert.equal(method,'RequestStatus')
       polls++
     }
@@ -76,6 +81,24 @@ test('bot command and push path writes only the two roles with no member reads',
   emit({userId:'U-a',onlineStatus:'Away'})
   await tick()
   assert.deepEqual(writes,[])
+  // The initial contact read reserves the first 30 seconds. No extra status
+  // requests are needed to apply either edge of a visibility change.
+  assert.match(await command('debug'),/SignalR 購読 0\/1人/)
+  for (let i=0; i<12; i++) await tick()
+  assert.deepEqual(subscriptions,['U-a'])
+  assert.match(await command('debug'),/SignalR 購読 1\/1人/)
+  emit({userId:'U-a',onlineStatus:'Offline'})
+  await tick()
+  assert.deepEqual(writes.splice(0),['-'+prefix+'333','+'+prefix+'444'])
+  emit({userId:'U-a',onlineStatus:'Online'})
+  await tick()
+  assert.deepEqual(writes.splice(0),['-'+prefix+'444','+'+prefix+'333'])
+  emit({userId:'U-a',onlineStatus:'Offline'})
+  emit({userId:'U-a',onlineStatus:'Online'})
+  await tick()
+  assert.deepEqual(writes,[])
+  assert.equal(polls,1)
+  assert.match(await command('debug'),/通知で変更 4 /)
   cache.delete('333')
   onlineId = '555'
   dispatch(Events.GuildRoleDelete,{guild,id:'333'})
@@ -85,6 +108,9 @@ test('bot command and push path writes only the two roles with no member reads',
   await command('status')
   await command('list')
   await command('disable')
+  await tick()
+  assert.match(await command('debug'),/SignalR 購読 0\/0人/)
+  emit({userId:'U-a',onlineStatus:'Online'})
   await tick()
   assert.equal(reads,before)
   assert.deepEqual(writes.splice(0),['-'+prefix+'555','-'+prefix+'444'])
@@ -104,7 +130,8 @@ test('bot command and push path writes only the two roles with no member reads',
   const debug = await command('debug')
   assert.match(debug,/自動照会待ち/)
   assert.match(debug,/有効化 8/)
-  assert.ok(debug.includes('連絡先 '+requests+' / その他 1'))
+  assert.ok(debug.includes('連絡先 '+requests+' / その他 2'))
+  assert.deepEqual(subscriptions,['U-a'])
   assert.equal(reads,requests)
   assert.equal(polls,8)
   await bot.destroy()

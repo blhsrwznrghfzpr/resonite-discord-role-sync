@@ -7,7 +7,7 @@ import type { PresenceDiagnostics, ResoniteClient } from './resonite/index.ts'
 type DebugSource = {
   summary?: (now:number) => string
   all: () => Link[]
-  res: Pick<ResoniteClient, 'getPresence' | 'getDiagnostics' | 'contactName'>
+  res: Pick<ResoniteClient, 'getPresence' | 'getDiagnostics' | 'contactName' | 'subscriptionStatus'>
   syncedAt: ReadonlyMap<string, number>
 }
 
@@ -77,10 +77,14 @@ export function debugListReply(owner: string, page: number, permissions: Paramet
   const { pages, current, visible } = listPage(rows, page)
   const totals = { hold:0, pending:0, inferred:0, online:0, offline:0, disabled:0 }
   for (const row of rows) totals[row.state]++
+  const subscriptions = source.res.subscriptionStatus()
   const summary = [
     '登録 ' + rows.length + '人　hold ' + totals.hold + '人',
     'オンライン ' + totals.online + '人　オフライン ' + (totals.offline + totals.inferred) + '人（推定 ' + totals.inferred + '人）',
-    '相互フレンド未成立 ' + totals.pending + '人　同期停止中 ' + totals.disabled + '人'
+    '相互フレンド未成立 ' + totals.pending + '人　同期停止中 ' + totals.disabled + '人',
+    subscriptions
+      ? 'SignalR 購読 ' + subscriptions.active + '/' + subscriptions.total + '人 ・ 再試行待ち ' + subscriptions.failed + '人'
+      : 'SignalR 購読準備中'
   ]
   const embed = new EmbedBuilder().setColor(0x5268dc).setTitle('Resonite 同期診断一覧')
     .setDescription([rows.length ? summary.join('\n') : '登録者はいません。', source.summary?.(now)].filter(Boolean).join('\n\n'))
