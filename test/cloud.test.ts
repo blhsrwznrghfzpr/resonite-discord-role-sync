@@ -1,3 +1,4 @@
+import { dailyMetrics } from '../src/metrics.ts'
 import { DatabaseSync } from 'node:sqlite'
 import { presenceStore } from '../src/presence-store.ts'
 import { registrations } from '../src/registration.ts'
@@ -50,7 +51,9 @@ test('reconnect polls enabled mutual friends immediately and ignores unrelated u
       Response.json(friends.map(id => ({id,contactUsername:'Alice',contactStatus:'Accepted',isAccepted:true}))))
   const client = createResoniteClient(options)
   t.after(() => client.stop())
+  assert.equal(client.connectionState(),'disconnected')
   await client.refresh(['U-a','U-c'])
+  assert.equal(client.connectionState(),'connected')
   assert.deepEqual(calls,[])
   now += 30000
   await client.refresh(['U-a','U-c'])
@@ -65,6 +68,7 @@ test('reconnect polls enabled mutual friends immediately and ignores unrelated u
   assert.deepEqual(client.getPresence('U-b'),{mutual:true,state:undefined})
   assert.deepEqual(client.getPresence('U-c'),{mutual:false,state:undefined})
   disconnect()
+  assert.equal(client.connectionState(),'disconnected')
   assert.deepEqual(client.getPresence('U-a'),{mutual:undefined,state:'online'})
   assert.equal(client.getDiagnostics('U-a').reason, 'disconnected')
   now += 30000
@@ -239,7 +243,8 @@ test('restart and reconnect defer offline users, while re-enable polls only the 
   t.mock.method(globalThis, 'fetch', async (_url: string, init: RequestInit) =>
     init.method === 'PATCH' ? new Response(null, {status:204}) :
       Response.json(ids.map(id => ({id,contactStatus:'Accepted',isAccepted:true}))))
-  const boot = () => createResoniteClient({...options, history:presenceStore(db)})
+  const metrics = dailyMetrics(db,()=>assert.fail())
+  const boot = () => createResoniteClient({...options, history:presenceStore(db),metrics})
   let client = boot()
   t.after(async () => { await client.stop(); db.close() })
   const links = registrations(db, client.requestFriend, (previous, activated) => {
@@ -277,7 +282,8 @@ test('restart and reconnect defer offline users, while re-enable polls only the 
   for (const id of ids.slice(1)) {
     assert.equal(client.getPresence(id).state, 'offline')
     assert.equal(client.getDiagnostics(id).requestedAt, undefined)
-    assert.equal(client.getDiagnostics(id).receivedAt, undefined)
+    assert.equal(client.getDiagnostics(id).receivedAt, id === 'U-b' ? 0 : undefined)
+    assert.equal(client.getDiagnostics(id).inferred, id === 'U-c')
   }
   emit({userId:'U-a',onlineStatus:'Online'})
   now += 350000
@@ -286,6 +292,7 @@ test('restart and reconnect defer offline users, while re-enable polls only the 
   now += 30000
   await tick()
   assert.deepEqual(calls.splice(0), ['U-a'])
+  assert.match(metrics.summary(client.queue(),now),/再接続 1回/)
   restarted.disable('U-b')
   await restarted.enable('U-b')
   await tick()

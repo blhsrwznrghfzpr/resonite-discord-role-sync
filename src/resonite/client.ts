@@ -43,6 +43,7 @@ export function createResoniteClient({ userId, token, log, metrics, onChange, hi
 
   let generation = 0
   let connected = false
+  let connectedBefore = false
   let nextStart = 0
   let failures = 0
   const contactInterval = 30 * 60000
@@ -140,6 +141,8 @@ export function createResoniteClient({ userId, token, log, metrics, onChange, hi
         receiving = true
         await hub.start()
         if (generation !== epoch) return
+        if (connectedBefore) metrics?.count('reconnect')
+        connectedBefore = true
         connected = true
         log.info('SignalR connected')
         contactsChanged = true
@@ -232,6 +235,10 @@ export function createResoniteClient({ userId, token, log, metrics, onChange, hi
       presence.forget(id)
     },
     queue: presence.queue, getDiagnostics: presence.getDiagnostics, subscriptionStatus,
+    connectionState(): 'connected' | 'connecting' | 'disconnected' {
+      if (connected) return 'connected'
+      return receiving ? 'connecting' : 'disconnected'
+    },
     takeMetrics() {
       const counts = { ...presence.takeMetrics(), listenOk, listenFailed }
       listenOk = listenFailed = 0

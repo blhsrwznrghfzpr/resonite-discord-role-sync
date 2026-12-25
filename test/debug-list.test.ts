@@ -3,6 +3,8 @@ import assert from 'node:assert/strict'
 import { PermissionFlagsBits, PermissionsBitField } from 'discord.js'
 import { debugListReply } from '../src/debug-list.ts'
 import { listDestination } from '../src/list.ts'
+import { DatabaseSync } from 'node:sqlite'
+import { dailyMetrics } from '../src/metrics.ts'
 import type { Presence, PresenceDiagnostics } from '../src/resonite/index.ts'
 
 const admin = new PermissionsBitField(PermissionFlagsBits.Administrator)
@@ -17,6 +19,7 @@ function fixture(count: number) {
     links, states, diagnostics,
     all: () => links,
     res: {
+      connectionState: () => 'connected' as const,
       subscriptionStatus: () => undefined,
       getPresence: (id: string): Presence => states.get(id) ?? {mutual:true, state:'online'},
       getDiagnostics: (id: string) => diagnostics.get(id) ?? {},
@@ -56,6 +59,7 @@ test('diagnoses cached decisions, causes and timestamps from the local cache', t
   const embed = view.embeds[0].toJSON()
   assert.match(embed.description!, /登録 7人.*hold 3人/)
   assert.match(embed.description!, /SignalR 購読準備中/)
+  assert.match(embed.description!, /SignalR 🟢 接続中 ・ 最終有効通知 <t:2:R>/)
   assert.match(embed.description!, /オンライン 1人.*オフライン 2人（推定 1人）/)
   assert.match(embed.description!, /相互フレンド未成立 1人.*同期停止中 0人/)
   const rows = embed.fields!
@@ -72,6 +76,22 @@ test('diagnoses cached decisions, causes and timestamps from the local cache', t
   assert.match(rows[5].value,/<t:1:R>.*<t:2:R>.*<t:3:R>/)
   assert.match(rows[6].name,/オフライン/)
   assert.doesNotMatch(rows[6].name,/推定/)
+})
+
+test('last valid event includes all pages, ignores withdrawn or non-mutual users and survives a disconnect', () => {
+  const source = fixture(14)
+  source.links[0].enabled = 0
+  source.states.set('U-2',{mutual:false,state:undefined})
+  source.states.set('U-3',{mutual:true,state:'offline'})
+  source.diagnostics.set('U-1',{receivedAt:5000})
+  source.diagnostics.set('U-2',{receivedAt:4000})
+  source.diagnostics.set('U-3',{receivedAt:1000,inferred:true,reason:'saved'})
+  source.diagnostics.set('U-9',{receivedAt:3000})
+  const client = {...source.res,connectionState:()=> 'disconnected' as const}
+  const embed = debugListReply(owner,1,admin,{...source,res:client}).embeds[0].toJSON()
+  assert.match(embed.description!,/未接続 ・ 最終有効通知 <t:3:R>/)
+  assert.match(embed.description!,/推定 1人/)
+  assert.ok(!embed.fields!.some(field=>field.value.includes('U-9`')))
 })
 
 test('disabled and unchecked members do not disclose cached names or Resonite IDs', () => {
@@ -116,11 +136,24 @@ test('navigation and refresh are scoped to the original owner and command, and r
   assert.match(read(1).embeds[0].toJSON().description!,/登録者はいません/)
 })
 
-test('long names and IDs fit the embed without injecting mentions or extra lines', () => {
+test('two daily summaries, timestamps, long names and IDs fit the embed without injecting mentions', t => {
   const source = fixture(10)
   source.res.contactName = () => '<@123>\n' + '*'.repeat(300)
-  for (const l of source.links) l.res += 'a'.repeat(1000)
-  const embed = debugListReply(owner,1,admin,source).embeds[0]
+  const db = new DatabaseSync(':memory:')
+  t.after(()=>db.close())
+  let now = Date.now()
+  t.mock.method(Date,'now',()=>now)
+  const daily = dailyMetrics(db,()=>assert.fail())
+  daily.count('outsidePoll')
+  now += 86400000
+  daily.count('duringPoll')
+  for (const l of source.links) {
+    l.res += 'a'.repeat(1000)
+    source.diagnostics.set(l.res,{receivedAt:now,requestedAt:now})
+  }
+  const summary = () => daily.summary({waiting:100,longest:3600},now)
+  const embed = debugListReply(owner,1,admin,{...source,summary}).embeds[0]
+  assert.equal(embed.toJSON().description!.match(/有効通知 1件/g)?.length,2)
   assert.ok(embed.toJSON().footer?.text.includes('/debug member:@対象者'))
   assert.ok(embed.length <= 6000)
   for (const field of embed.toJSON().fields!) {

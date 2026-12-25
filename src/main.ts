@@ -180,6 +180,7 @@ async function reconcile(guild: Guild) {
       const route = Routes.guildMemberRole(guild.id,user,role)
       if (add) await bot.rest.put(route)
       else await bot.rest.delete(route)
+      daily.count(add ? 'added' : 'removed')
     })
   } catch (error) {
     retryRoles = Date.now() + 60000
