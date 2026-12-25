@@ -37,7 +37,10 @@ function diagnosis(link: Link, source: DebugSource): Diagnosis {
   const presence = source.res.getPresence(link.res)
   if (presence.mutual === false) return 'pending'
   const goal = target(link, presence)
-  if (goal === 'offline' && source.res.getDiagnostics(link.res).reason === 'inferredOffline') return 'inferred'
+  if (goal === 'offline') {
+    const info = source.res.getDiagnostics(link.res)
+    if (info.inferred || info.reason === 'inferredOffline') return 'inferred'
+  }
   return goal === 'clear' ? 'pending' : goal
 }
 

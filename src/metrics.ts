@@ -1,7 +1,8 @@
 import type { DatabaseSync } from 'node:sqlite'
 
 type Counter = 'push' | 'correction' | 'inferred' | 'auto' | 'manual' |
-  'contacts' | 'other' | 'discord'
+  'contacts' | 'other' | 'discord' | 'unsolicited' | 'answered' | 'unanswered' |
+  'reconnect' | 'added' | 'removed'
 export type Queue = { waiting:number, longest:number }
 export type Metrics = { count:(key:Counter)=>void, observe:(queue:Queue)=>void }
 
@@ -64,10 +65,12 @@ export function dailyMetrics(db: DatabaseSync, warn:()=>void) {
       const n = (key:Counter|'waiting'|'longest') => data[key] ?? 0
       const res = n('auto')+n('manual')+n('contacts')+n('other')
       lines.push(title,
+        'SignalR 有効通知 '+(n('unsolicited')+n('answered'))+'件（自発通知の推定 '+n('unsolicited')+'）・ 再接続 '+n('reconnect')+'回',
+        '照会応答（推定）あり '+n('answered')+' ・ なし '+n('unanswered'),
         '通知で変更 '+n('push')+' ・ 照会で補正（推定） '+n('correction')+' ・ オフライン推定 '+n('inferred'),
         '待ち最大 '+n('waiting')+'人 ・ 最長 '+duration(n('longest')),
         'Resonite '+res+'件（自動 '+n('auto')+' / 有効化 '+n('manual')+' / 連絡先 '+n('contacts')+' / その他 '+n('other')+'）',
-        'Discord REST 応答 '+n('discord')+'件')
+        'Discord REST 応答 '+n('discord')+'件 ・ ロール書込成功（付与 '+n('added')+' / 解除 '+n('removed')+'）')
     }
     return lines.join('\n')
   }

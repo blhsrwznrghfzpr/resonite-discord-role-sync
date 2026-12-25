@@ -81,6 +81,10 @@ test('bot command and push path writes only the two roles with no member reads',
   dispatch(Events.GuildRoleDelete,{guild,id:'333'})
   await tick()
   assert.deepEqual(writes.splice(0),['-'+prefix+'444','+'+prefix+'555'])
+  const firstDebug = await command('debug')
+  assert.match(firstDebug,/SignalR 有効通知 2件（自発通知の推定 1）・ 再接続 0回/)
+  assert.match(firstDebug,/照会応答（推定）あり 1 ・ なし 0/)
+  assert.match(firstDebug,/ロール書込成功（付与 2 \/ 解除 2）/)
   const before = reads
   await command('status')
   await command('list')
@@ -104,6 +108,7 @@ test('bot command and push path writes only the two roles with no member reads',
   const debug = await command('debug')
   assert.match(debug,/自動照会待ち/)
   assert.match(debug,/有効化 8/)
+  assert.match(debug,/ロール書込成功（付与 2 \/ 解除 16）/)
   assert.ok(debug.includes('連絡先 '+requests+' / その他 1'))
   assert.equal(reads,requests)
   assert.equal(polls,8)

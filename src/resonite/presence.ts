@@ -11,12 +11,14 @@ export function classify(value: string): State | undefined {
 export type PresenceDiagnostics = {
   requestedAt?: number
   receivedAt?: number
+  inferred?: boolean
   reason?: 'unsupported' | 'disconnected' | 'inferredOffline' | 'saved' | 'silent'
 }
 
 export type LastPresence = {
   get(id: string): State | undefined
-  set(id: string, state: State): void
+  set(id: string, state: State, receivedAt?:number, inferred?:boolean): void
+  diagnostics?(id:string): Pick<PresenceDiagnostics, 'receivedAt' | 'inferred'>
   delete(id: string): void
   lastAutomatic?(): number | undefined
   markAutomatic?(at:number): void
@@ -31,6 +33,8 @@ type Entry = PresenceDiagnostics & {
   silentAt?: number
   priority?: boolean
   attempted?: number
+  // Restored timestamps are for diagnostics only and must not defer a recovery poll.
+  savedReceivedAt?: number
 }
 
 function cancel(entry: Entry) {
@@ -73,7 +77,9 @@ export function trackPresence(onChange: () => void, history: LastPresence = new 
       if (watched.has(id)) continue
       const state = history.get(id)
       const attempted = history.lastAttempt?.(id) ?? (state === 'offline' ? Date.now() : undefined)
-      watched.set(id, {state, attempted, reason:state ? 'saved' : undefined, priority:state !== 'offline'})
+      const saved = history.diagnostics?.(id)
+      watched.set(id, {state, attempted, savedReceivedAt:saved?.receivedAt, inferred:saved?.inferred,
+        reason:state ? 'saved' : undefined, priority:state !== 'offline'})
       added = true
     }
     const now = Date.now()
@@ -82,6 +88,7 @@ export function trackPresence(onChange: () => void, history: LastPresence = new 
       if (entry.poll?.deadline === undefined || now < entry.poll.deadline) continue
       entry.poll = undefined
       if (now - entry.requestedAt! > minute) { cancel(entry); continue }
+      metrics?.count('unanswered')
       if (entry.state === 'offline') continue
       if (entry.silentAt === undefined) {
         entry.silentAt = entry.requestedAt
@@ -90,7 +97,8 @@ export function trackPresence(onChange: () => void, history: LastPresence = new 
         entry.state = 'offline'
         entry.reason = 'inferredOffline'
         entry.silentAt = undefined
-        history.set(id, 'offline')
+        entry.inferred = true
+        history.set(id, 'offline', entry.receivedAt ?? entry.savedReceivedAt, true)
         metrics?.count('inferred')
         onChange()
       }
@@ -136,7 +144,9 @@ export function trackPresence(onChange: () => void, history: LastPresence = new 
     if (!entry || !friends?.has(userId)) return
     // SignalR uses one event for pushes and poll responses; attribution is approximate.
     const poll = entry.poll
-    const responding = poll && (poll.deadline === undefined || Date.now() < poll.deadline)
+    const now = Date.now()
+    const responding = poll && (poll.deadline === undefined || now < poll.deadline)
+    if (poll && !responding && now - entry.requestedAt! <= minute) metrics?.count('unanswered')
     cancel(entry)
     const state = classify(onlineStatus)
     if (!state) {
@@ -146,16 +156,19 @@ export function trackPresence(onChange: () => void, history: LastPresence = new 
     }
     activations.delete(userId)
     counts.valid++
-    entry.receivedAt = Date.now()
+    metrics?.count(responding ? 'answered' : 'unsolicited')
+    entry.receivedAt = now
     entry.reason = undefined
     entry.priority = false
+    // A real offline notification confirms even an unchanged inferred state.
+    entry.inferred = false
+    history.set(userId, state, entry.receivedAt)
     if (state === entry.state) return
     if (entry.state !== undefined) {
       if (!responding) metrics?.count('push')
       else if (poll?.automatic) metrics?.count('correction')
     }
     entry.state = state
-    history.set(userId, state)
     onChange()
   }
 
@@ -233,8 +246,8 @@ export function trackPresence(onChange: () => void, history: LastPresence = new 
   }
 
   function getDiagnostics(id: string): PresenceDiagnostics {
-    const { requestedAt, receivedAt, reason } = watched.get(id) ?? {}
-    return { requestedAt, receivedAt, reason }
+    const { requestedAt, receivedAt, savedReceivedAt, inferred, reason } = watched.get(id) ?? {}
+    return { requestedAt, receivedAt:receivedAt ?? savedReceivedAt, inferred, reason }
   }
 
   function takeMetrics() {
