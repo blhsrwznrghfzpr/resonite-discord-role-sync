@@ -31,7 +31,53 @@ test('notifications persist through silence, invalid updates and disconnection',
   p.setFriends(new Set())
   assert.equal(p.getPresence(id).state,undefined)
   assert.equal(p.nextRequest(),undefined)
-  assert.deepEqual(p.takeMetrics(),{watched:1, sent:1,sendFailed:0,valid:1,unsupported:1,malformed:1})
+  assert.deepEqual(p.takeMetrics(),{watched:1, sent:1,sendFailed:0,valid:1,outsidePoll:0,replayed:0,unsupported:1,malformed:1})
+})
+
+test('contact initialization keeps just the latest fresh event and requires a watched mutual friend', t => {
+  let now = 10
+  t.mock.method(Date,'now',()=>now)
+  const history = new Map()
+  const p = trackPresence(()=>{},history)
+  p.watch([id,'U-pending','U-removed','U-stale'])
+  p.receive({userId:'U-stale',onlineStatus:'Online'})
+  now += 60000
+  p.receive({userId:id, onlineStatus:'Offline'})
+  now++
+  for (const userId of [id,'U-pending','U-removed','U-other']) p.receive({userId,onlineStatus:'Online'})
+  p.forget('U-removed')
+  assert.equal(history.size,0)
+  assert.equal(p.getDiagnostics(id).receivedAt,undefined)
+  now += 2000
+  p.setFriends(new Set([id,'U-stale','U-removed','U-other']))
+  assert.deepEqual([...history],[[id,'online']])
+  assert.equal(p.getDiagnostics(id).receivedAt,60011)
+  assert.equal(p.takeMetrics().replayed,1)
+  p.setFriends(new Set([id,'U-pending']))
+  assert.equal(p.getPresence('U-pending').state,undefined)
+  assert.equal(p.takeMetrics().replayed,0)
+  p.setFriends(undefined)
+  p.receive({userId:id,onlineStatus:'Offline'})
+  p.setFriends(undefined)
+  p.setFriends(new Set([id]))
+  assert.equal(p.getPresence(id).state,'online')
+})
+
+test('multiple notifications around one poll remain inside its response window across log intervals', t => {
+  let now = 0
+  t.mock.method(Date,'now',()=>now)
+  const p = setup()
+  const task = p.nextRequest()!
+  p.receive({userId:id,onlineStatus:'Online'})
+  assert.equal(p.takeMetrics().outsidePoll,0)
+  task.complete(true)
+  now = 14999
+  p.receive({userId:id,onlineStatus:'Busy'})
+  assert.equal(p.takeMetrics().outsidePoll,0)
+  now++
+  p.receive({userId:id,onlineStatus:'Offline'})
+  assert.equal(p.takeMetrics().outsidePoll,1)
+  assert.equal(p.getPresence(id).state,'offline')
 })
 
 test('push, interruption, failed request or withdrawal cancels pending inference', t => {

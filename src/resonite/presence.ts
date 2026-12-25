@@ -11,12 +11,14 @@ export function classify(value: string): State | undefined {
 export type PresenceDiagnostics = {
   requestedAt?: number
   receivedAt?: number
+  inferred?: boolean
   reason?: 'unsupported' | 'disconnected' | 'inferredOffline' | 'saved' | 'silent'
 }
 
 export type LastPresence = {
   get(id: string): State | undefined
-  set(id: string, state: State): void
+  set(id: string, state: State, receivedAt?:number, inferred?:boolean): void
+  diagnostics?(id:string): Pick<PresenceDiagnostics, 'receivedAt' | 'inferred'>
   delete(id: string): void
   lastAutomatic?(): number | undefined
   markAutomatic?(at:number): void
@@ -24,13 +26,18 @@ export type LastPresence = {
   attempted?(id:string, at:number): void
 }
 
+type Poll = { deadline?: number, automatic:boolean, answeredAt?:number }
 type Entry = PresenceDiagnostics & {
   state?: State
-  poll?: { deadline?: number, automatic:boolean }
+  poll?: Poll
+  responseWindow?: Poll
+  buffered?: { state: State, at: number }
   eligibleSince?: number
   silentAt?: number
   priority?: boolean
   attempted?: number
+  // A restored timestamp is for display only. It cannot postpone a recovery poll.
+  savedReceivedAt?: number
 }
 
 function cancel(entry: Entry) {
@@ -39,7 +46,7 @@ function cancel(entry: Entry) {
 }
 
 function counters() {
-  return { sent:0, sendFailed:0, valid:0, unsupported:0, malformed:0 }
+  return { sent:0, sendFailed:0, valid:0, outsidePoll:0, replayed:0, unsupported:0, malformed:0 }
 }
 
 export function trackPresence(onChange: () => void, history: LastPresence = new Map(), metrics?: Metrics) {
@@ -52,7 +59,7 @@ export function trackPresence(onChange: () => void, history: LastPresence = new 
   let lastAutomatic = history.lastAutomatic?.() ?? -Infinity
   let deferOfflineUntil = 0
 
-  // Both automatic contact reads and status requests use the same spacing.
+  // Contact reads, subscriptions and automatic status requests share one slot.
   function reserveAutomatic() {
     const now = Date.now()
     if (now - lastAutomatic < minimumSpacing) return false
@@ -73,15 +80,19 @@ export function trackPresence(onChange: () => void, history: LastPresence = new 
       if (watched.has(id)) continue
       const state = history.get(id)
       const attempted = history.lastAttempt?.(id) ?? (state === 'offline' ? Date.now() : undefined)
-      watched.set(id, {state, attempted, reason:state ? 'saved' : undefined, priority:state !== 'offline'})
+      const saved = history.diagnostics?.(id)
+      watched.set(id, {state, attempted, savedReceivedAt:saved?.receivedAt, inferred:saved?.inferred,
+        reason:state ? 'saved' : undefined, priority:state !== 'offline'})
       added = true
     }
     const now = Date.now()
     for (const [id, entry] of watched) {
       if (!allowed.has(id)) { forget(id); continue }
       if (entry.poll?.deadline === undefined || now < entry.poll.deadline) continue
+      const deadline = entry.poll.deadline
       entry.poll = undefined
       if (now - entry.requestedAt! > minute) { cancel(entry); continue }
+      metrics?.count('unanswered',deadline)
       if (entry.state === 'offline') continue
       if (entry.silentAt === undefined) {
         entry.silentAt = entry.requestedAt
@@ -90,7 +101,8 @@ export function trackPresence(onChange: () => void, history: LastPresence = new 
         entry.state = 'offline'
         entry.reason = 'inferredOffline'
         entry.silentAt = undefined
-        history.set(id, 'offline')
+        entry.inferred = true
+        history.set(id, 'offline', entry.receivedAt ?? entry.savedReceivedAt, true)
         metrics?.count('inferred')
         onChange()
       }
@@ -109,6 +121,8 @@ export function trackPresence(onChange: () => void, history: LastPresence = new 
       else entry.eligibleSince ??= now
       if (!current) {
         cancel(entry)
+        entry.buffered = undefined
+        entry.responseWindow = undefined
         entry.reason = 'disconnected'
       } else if (!current.has(id)) {
         history.delete(id)
@@ -116,6 +130,12 @@ export function trackPresence(onChange: () => void, history: LastPresence = new 
       } else if (recovery) {
         entry.priority = entry.state !== 'offline'
         if (entry.reason === 'disconnected') entry.reason = entry.state ? 'saved' : undefined
+        const buffered = entry.buffered
+        entry.buffered = undefined
+        if (buffered && now - buffered.at < minute) {
+          counts.replayed++
+          apply(id, entry, buffered.state, buffered.at)
+        }
       }
     }
     onChange()
@@ -133,29 +153,51 @@ export function trackPresence(onChange: () => void, history: LastPresence = new 
     }
     const { userId, onlineStatus } = event.data
     const entry = watched.get(userId)
-    if (!entry || !friends?.has(userId)) return
-    // SignalR uses one event for pushes and poll responses; attribution is approximate.
-    const poll = entry.poll
-    const responding = poll && (poll.deadline === undefined || Date.now() < poll.deadline)
-    cancel(entry)
+    if (!entry || (friends && !friends.has(userId))) return
     const state = classify(onlineStatus)
     if (!state) {
+      cancel(entry)
       entry.reason = 'unsupported'
       counts.unsupported++
       return
     }
+    if (!friends) {
+      // Keep only the latest normalized state until mutual consent is known.
+      entry.buffered = {state, at:Date.now()}
+      return
+    }
+    apply(userId, entry, state, Date.now())
+  }
+
+  function apply(userId:string, entry:Entry, state:State, at:number) {
+    // An accepted notification cancels inference immediately. Keep the window
+    // for attribution because one request can produce multiple notifications.
+    const poll = entry.responseWindow
+    const responding = poll && (poll.deadline === undefined || at < poll.deadline)
+    // Count each valid event, but at most one answer per successful request.
+    if (responding && poll.answeredAt === undefined) {
+      poll.answeredAt = at
+      if (poll.deadline !== undefined) metrics?.count('answered',at)
+    } else if (entry.poll?.deadline !== undefined && at >= entry.poll.deadline && at - entry.requestedAt! <= minute) {
+      // A late event can beat the next scheduler tick.
+      metrics?.count('unanswered',entry.poll.deadline)
+    }
+    cancel(entry)
     activations.delete(userId)
     counts.valid++
-    entry.receivedAt = Date.now()
+    metrics?.count(responding ? 'duringPoll' : 'outsidePoll',at)
+    if (!responding) counts.outsidePoll++
+    entry.receivedAt = at
     entry.reason = undefined
     entry.priority = false
+    entry.inferred = false
+    history.set(userId, state, at)
     if (state === entry.state) return
     if (entry.state !== undefined) {
-      if (!responding) metrics?.count('push')
-      else if (poll?.automatic) metrics?.count('correction')
+      if (!responding) metrics?.count('push',at)
+      else if (poll?.automatic) metrics?.count('correction',at)
     }
     entry.state = state
-    history.set(userId, state)
     onChange()
   }
 
@@ -180,7 +222,7 @@ export function trackPresence(onChange: () => void, history: LastPresence = new 
   }
 
   // Explicit activation bypasses the automatic interval once.
-  function nextRequest() {
+  function nextRequest(deferRoutine = false) {
     const now = Date.now()
     if (!friends) return
     for (const id of activations) {
@@ -204,25 +246,28 @@ export function trackPresence(onChange: () => void, history: LastPresence = new 
         earliest = due
       }
     }
-    if (!best || !reserveAutomatic()) return
+    if (!best || (deferRoutine && rank !== 0) || !reserveAutomatic()) return
     return begin(best,watched.get(best)!,now,true)
   }
 
   function begin(id:string, entry:Entry, now:number, automatic:boolean) {
     const poll: Entry['poll'] = {automatic}
     entry.poll = poll
+    entry.responseWindow = poll
     history.attempted?.(id, now)
     metrics?.count(automatic ? 'auto' : 'manual')
     entry.attempted = now
     entry.priority = false
-    return { id, complete(success: boolean) {
+    return { id, automatic, complete(success: boolean) {
       if (watched.get(id) !== entry || !friends?.has(id)) return
       if (success) {
         entry.requestedAt = Date.now()
         poll.deadline = entry.requestedAt + 15000
+        if (poll.answeredAt !== undefined) metrics?.count('answered',poll.answeredAt)
         counts.sent++
       } else {
         counts.sendFailed++
+        if (entry.responseWindow === poll) entry.responseWindow = undefined
         if (entry.poll === poll) { cancel(entry); entry.priority = true }
       }
     }}
@@ -233,8 +278,8 @@ export function trackPresence(onChange: () => void, history: LastPresence = new 
   }
 
   function getDiagnostics(id: string): PresenceDiagnostics {
-    const { requestedAt, receivedAt, reason } = watched.get(id) ?? {}
-    return { requestedAt, receivedAt, reason }
+    const { requestedAt, receivedAt, savedReceivedAt, inferred, reason } = watched.get(id) ?? {}
+    return { requestedAt, receivedAt:receivedAt ?? savedReceivedAt, inferred, reason }
   }
 
   function takeMetrics() {

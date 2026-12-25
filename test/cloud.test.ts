@@ -1,3 +1,4 @@
+import { dailyMetrics } from '../src/metrics.ts'
 import { DatabaseSync } from 'node:sqlite'
 import { presenceStore } from '../src/presence-store.ts'
 import { registrations } from '../src/registration.ts'
@@ -50,7 +51,9 @@ test('reconnect polls enabled mutual friends immediately and ignores unrelated u
       Response.json(friends.map(id => ({id,contactUsername:'Alice',contactStatus:'Accepted',isAccepted:true}))))
   const client = createResoniteClient(options)
   t.after(() => client.stop())
+  assert.equal(client.connectionState(),'disconnected')
   await client.refresh(['U-a','U-c'])
+  assert.equal(client.connectionState(),'connected')
   assert.deepEqual(calls,[])
   now += 30000
   await client.refresh(['U-a','U-c'])
@@ -65,19 +68,20 @@ test('reconnect polls enabled mutual friends immediately and ignores unrelated u
   assert.deepEqual(client.getPresence('U-b'),{mutual:true,state:undefined})
   assert.deepEqual(client.getPresence('U-c'),{mutual:false,state:undefined})
   disconnect()
+  assert.equal(client.connectionState(),'disconnected')
   assert.deepEqual(client.getPresence('U-a'),{mutual:undefined,state:'online'})
   assert.equal(client.getDiagnostics('U-a').reason, 'disconnected')
   now += 30000
   await client.refresh(['U-a'])
   now += 30000
   await client.refresh(['U-a'])
-  assert.equal(calls.length,2)
+  assert.deepEqual(calls.slice(1), [['RequestStatus','U-a',true], ['ListenOnContact','U-a']])
   emit({userId:'U-a',onlineStatus:'Offline'})
   assert.equal(client.getPresence('U-a').state,'offline')
   now += 180001
   await client.refresh(['U-a'])
   assert.deepEqual(client.getPresence('U-a'),{mutual:true,state:'offline'})
-  assert.equal(calls.length,2)
+  assert.equal(calls.length,3)
   emit({userId:'U-a',onlineStatus:'Online'})
   client.forget('U-a')
   emit({userId:'U-a',onlineStatus:'Online'})
@@ -228,7 +232,10 @@ test('restart and reconnect defer offline users, while re-enable polls only the 
     on(_key: string, fn: typeof emit) { emit = fn },
     onclose(fn: typeof disconnect) { disconnect = fn },
     async start() {}, async stop() {},
-    async invoke(_method: string, id: string) { calls.push(id) }
+    async invoke(method: string, id: string) {
+      if (method === 'RequestStatus') calls.push(id)
+      else assert.equal(method, 'ListenOnContact')
+    }
   }
   const ids = ['U-a','U-b','U-c']
   t.mock.method(Date, 'now', () => now)
@@ -236,7 +243,8 @@ test('restart and reconnect defer offline users, while re-enable polls only the 
   t.mock.method(globalThis, 'fetch', async (_url: string, init: RequestInit) =>
     init.method === 'PATCH' ? new Response(null, {status:204}) :
       Response.json(ids.map(id => ({id,contactStatus:'Accepted',isAccepted:true}))))
-  const boot = () => createResoniteClient({...options, history:presenceStore(db)})
+  const metrics = dailyMetrics(db,()=>assert.fail())
+  const boot = () => createResoniteClient({...options, history:presenceStore(db),metrics})
   let client = boot()
   t.after(async () => { await client.stop(); db.close() })
   const links = registrations(db, client.requestFriend, (previous, activated) => {
@@ -274,7 +282,8 @@ test('restart and reconnect defer offline users, while re-enable polls only the 
   for (const id of ids.slice(1)) {
     assert.equal(client.getPresence(id).state, 'offline')
     assert.equal(client.getDiagnostics(id).requestedAt, undefined)
-    assert.equal(client.getDiagnostics(id).receivedAt, undefined)
+    assert.equal(client.getDiagnostics(id).receivedAt, id === 'U-b' ? 0 : undefined)
+    assert.equal(client.getDiagnostics(id).inferred, id === 'U-c')
   }
   emit({userId:'U-a',onlineStatus:'Online'})
   now += 350000
@@ -283,6 +292,7 @@ test('restart and reconnect defer offline users, while re-enable polls only the 
   now += 30000
   await tick()
   assert.deepEqual(calls.splice(0), ['U-a'])
+  assert.match(metrics.summary(client.queue(),now),/再接続 1回/)
   restarted.disable('U-b')
   await restarted.enable('U-b')
   await tick()
@@ -315,9 +325,8 @@ test('1000 friends share the contact and status interval across reconnects', asy
     onclose(fn: typeof disconnect) { disconnect = fn },
     async start() {}, async stop() {},
     async invoke(method:string, id:string) {
-      assert.equal(method,'RequestStatus')
-      calls.push(id)
-      emit({userId:id, onlineStatus:'Online'})
+      calls.push(method)
+      if (method === 'RequestStatus') emit({userId:id, onlineStatus:'Online'})
     }
   }
   t.mock.method(Date, 'now', () => now)
@@ -347,13 +356,14 @@ test('1000 friends share the contact and status interval across reconnects', asy
   assert.equal(calls.length,2)
   now = 90000
   await client.refresh(ids)
-  assert.equal(calls.length,3)
+  assert.deepEqual(calls,['RequestStatus','RequestStatus','ListenOnContact'])
   emit({userId:ids[500], onlineStatus:'Offline'})
   assert.equal(client.getPresence(ids[500]).state,'offline')
   now = 1860000
   await client.refresh(ids)
   assert.equal(reads,1)
-  assert.equal(calls.length,4)
+  assert.deepEqual(calls,['RequestStatus','RequestStatus','ListenOnContact','RequestStatus'])
+  assert.equal(client.takeMetrics().listenOk,1)
 })
 
 test('100 members use identical automatic spacing across day and night, including contacts', async t => {
@@ -361,6 +371,7 @@ test('100 members use identical automatic spacing across day and night, includin
   const ids = Array.from({length:100},(_,i)=>'U-'+i)
   const contacts = ids.map(id=>({id,contactStatus:'Accepted',isAccepted:true}))
   const sent:number[]=[]
+  const subscriptions = new Set<string>()
   let emit!: (event:unknown)=>void
   const reply = (userId:string) => emit({userId, onlineStatus:ids.indexOf(userId)<30?'Online':'Offline'})
   const first = new Map<string,number>()
@@ -368,8 +379,13 @@ test('100 members use identical automatic spacing across day and night, includin
     on(_key:string, cb:typeof emit) { emit=cb },
     onclose(){}, async start(){}, async stop(){},
     async invoke(method:string,id:string) {
-      assert.equal(method,'RequestStatus')
       sent.push(now)
+      if (method === 'ListenOnContact') {
+        assert.ok(!subscriptions.has(id))
+        subscriptions.add(id)
+        return
+      }
+      assert.equal(method,'RequestStatus')
       if (!first.has(id)) first.set(id,now)
       reply(id)
     }
@@ -386,12 +402,15 @@ test('100 members use identical automatic spacing across day and night, includin
     now = start
     sent.length = 0
     first.clear()
+    subscriptions.clear()
     const client = createResoniteClient(options)
     t.after(()=>client.stop())
     await client.refresh(ids)
     ids.forEach(reply)
     for (now=start+2000;now<start+2*hour;now+=2000) await client.refresh(ids)
     assert.equal(first.size,100)
+    assert.equal(subscriptions.size,100)
+    assert.equal(client.takeMetrics().listenFailed,0)
     assert.ok(first.get(ids[0])! >= start+45*60000)
     assert.ok(first.get(ids[30])! >= start+hour)
     assert.ok(sent.every((at,i)=>!i || at-sent[i-1]>=30000))
@@ -400,6 +419,118 @@ test('100 members use identical automatic spacing across day and night, includin
   const day = await simulate(0)
   const night = await simulate(12*hour)
   assert.deepEqual(night,day)
+})
+
+test('early pushes survive startup and subscriptions follow connections without a status poll', async t => {
+  let now = 0
+  t.mock.method(Date,'now',()=>now)
+  let emit!: (status:unknown)=>void, disconnect!: ()=>void
+  const id = 'U-a'
+  const calls:unknown[][] = []
+  let starts = 0
+  const hub = {
+    on(key:string, fn:typeof emit) { assert.equal(key,'ReceiveStatusUpdate'); emit = fn },
+    onclose(fn:typeof disconnect) { disconnect = fn },
+    async start() { if (++starts === 1) emit({userId:id,onlineStatus:'Online'}) },
+    async stop() {},
+    async invoke(...args:unknown[]) { calls.push(args) }
+  }
+  t.mock.method(HubConnectionBuilder.prototype,'build',()=>hub)
+  t.mock.method(globalThis,'fetch',async (_url:string,init:RequestInit)=>
+    init.method === 'PATCH' ? new Response(null,{status:204}) :
+      Response.json([{id,contactStatus:'Accepted',isAccepted:true}]))
+  const history = new Map([[id,'offline' as const]])
+  const client = createResoniteClient({...options,history})
+  t.after(()=>client.stop())
+  await client.refresh([id])
+  assert.equal(client.getPresence(id).state,'online')
+  assert.equal(client.takeMetrics().replayed,1)
+  for (now of [30000,60000]) await client.refresh([id])
+  assert.deepEqual(calls,[['ListenOnContact',id]])
+  emit({userId:id,onlineStatus:'Offline'})
+  assert.equal(history.get(id),'offline')
+  disconnect()
+  emit({userId:id,onlineStatus:'Online'})
+  await client.refresh([id])
+  assert.equal(client.getPresence(id).state,'offline')
+  assert.deepEqual(calls,[['ListenOnContact',id],['ListenOnContact',id]])
+  emit({userId:id,onlineStatus:'Busy'})
+  assert.equal(history.get(id),'online')
+  assert.equal(client.getDiagnostics(id).requestedAt,undefined)
+  const stats = client.takeMetrics()
+  assert.equal(stats.listenOk,2)
+  assert.equal(stats.outsidePoll,2)
+  client.forget(id)
+  emit({userId:id,onlineStatus:'Offline'})
+  assert.equal(history.has(id),false)
+})
+
+test('a subscription timeout preserves an incoming event and does not start offline inference', async t => {
+  t.mock.timers.enable({apis:['Date','setTimeout'],now:100000})
+  const id = 'U-a'
+  let emit!: (status:unknown)=>void
+  const calls:string[] = []
+  const hub = {
+    on(_key:string,fn:typeof emit) { emit = fn },
+    onclose() {}, async start() {}, async stop() {},
+    invoke(method:string) {
+      calls.push(method)
+      return new Promise(()=>{})
+    }
+  }
+  t.mock.method(HubConnectionBuilder.prototype,'build',()=>hub)
+  t.mock.method(globalThis,'fetch',async (_url:string,init:RequestInit)=>
+    init.method === 'PATCH' ? new Response(null,{status:204}) :
+      Response.json([{id,contactStatus:'Accepted',isAccepted:true}]))
+  const client = createResoniteClient({...options,history:new Map([[id,'offline']])})
+  t.after(()=>client.stop())
+  await client.refresh([id])
+  t.mock.timers.tick(30000)
+  const pending = client.refresh([id])
+  emit({userId:id,onlineStatus:'Online'})
+  t.mock.timers.tick(15000)
+  await pending
+  await client.refresh([id])
+  assert.deepEqual(calls,['ListenOnContact'])
+  assert.deepEqual(client.getPresence(id),{mutual:true,state:'online'})
+  assert.equal(client.getDiagnostics(id).reason,undefined)
+  assert.equal(client.takeMetrics().listenFailed,1)
+})
+
+test('a rejected contact subscription backs off without disconnecting or starving other members', async t => {
+  let now = 0
+  t.mock.method(Date,'now',()=>now)
+  const ids = ['U-a','U-b','U-pending']
+  const calls:string[][] = []
+  const hub = {
+    on() {}, onclose() {}, async start() {}, async stop() {},
+    async invoke(method:string,id:string) {
+      calls.push([method,id])
+      return method !== 'ListenOnContact' || id !== 'U-a'
+    }
+  }
+  t.mock.method(HubConnectionBuilder.prototype,'build',()=>hub)
+  t.mock.method(globalThis,'fetch',async (_url:string,init:RequestInit)=>
+    init.method === 'PATCH' ? new Response(null,{status:204}) :
+      Response.json(['U-a','U-b','U-other'].map(id=>({id,contactStatus:'Accepted',isAccepted:true}))))
+  const history = new Map(ids.map(id=>[id,'offline' as const]))
+  const client = createResoniteClient({...options,history})
+  t.after(()=>client.stop())
+  for (now of [0,29999,30000,59999,60000,90000,329999]) await client.refresh(ids)
+  assert.deepEqual(calls,[['ListenOnContact','U-a'],['ListenOnContact','U-b']])
+  assert.equal(client.getPresence('U-a').mutual,true)
+  assert.equal(client.getDiagnostics('U-a').requestedAt,undefined)
+  const stats = client.takeMetrics()
+  assert.equal(stats.listenOk,1)
+  assert.equal(stats.listenFailed,1)
+  assert.equal(stats.sendFailed,0)
+  assert.deepEqual(client.subscriptionStatus(),{total:2,active:1,failed:1})
+  now++
+  await client.refresh(ids)
+  assert.deepEqual(calls.at(-1),['ListenOnContact','U-a'])
+  now = 3600000
+  await client.refresh(ids.slice(0,2))
+  assert.deepEqual(calls.at(-1),['RequestStatus','U-a'])
 })
 
 test('only enabled non-mutual members keep a shared 30-minute contact check alive', async t => {

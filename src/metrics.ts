@@ -1,9 +1,10 @@
 import type { DatabaseSync } from 'node:sqlite'
 
 type Counter = 'push' | 'correction' | 'inferred' | 'auto' | 'manual' |
-  'contacts' | 'other' | 'discord'
+  'contacts' | 'other' | 'discord' | 'outsidePoll' | 'duringPoll' |
+  'answered' | 'unanswered' | 'reconnect' | 'added' | 'removed'
 export type Queue = { waiting:number, longest:number }
-export type Metrics = { count:(key:Counter)=>void, observe:(queue:Queue)=>void }
+export type Metrics = { count:(key:Counter, at?:number)=>void, observe:(queue:Queue)=>void }
 
 function day(at:number) {
   return new Date(at + 9 * 3600000).toISOString().slice(0,10)
@@ -23,14 +24,23 @@ export function dailyMetrics(db: DatabaseSync, warn:()=>void) {
   const peak = db.prepare(`INSERT INTO daily_metrics VALUES(?,?,?)
     ON CONFLICT(day,metric) DO UPDATE SET value=max(value,excluded.value)`)
   const read = db.prepare('SELECT metric,value FROM daily_metrics WHERE day=?')
+  // Old days contain role changes but no signal-event counts. Do not report
+  // those missing measurements as a day with zero notifications.
+  const started = db.prepare("SELECT value FROM daily_metrics WHERE metric='diagnosticsSince' LIMIT 1").get()
+  const since = typeof started?.value === 'number' ? started.value : Date.now()
+  const firstDay = day(since)
+  if (!started) {
+    try { db.prepare("INSERT INTO daily_metrics VALUES(?,'diagnosticsSince',?)").run(firstDay,since) }
+    catch { warn() }
+  }
   function totals(date:string) {
     const rows = read.all(date) as {metric:string,value:number}[]
     return Object.fromEntries(rows.map(r=>[r.metric,r.value])) as Record<string,number>
   }
   let date = ''
   let maxWaiting = 0, maxLongest = 0
-  function count(key:Counter) {
-    try { increment.run(day(Date.now()),key) } catch { warn() }
+  function count(key:Counter, at = Date.now()) {
+    try { increment.run(day(at),key) } catch { warn() }
   }
   function observe({waiting,longest}:Queue) {
     const today = day(Date.now())
@@ -63,11 +73,20 @@ export function dailyMetrics(db: DatabaseSync, warn:()=>void) {
       }
       const n = (key:Counter|'waiting'|'longest') => data[key] ?? 0
       const res = n('auto')+n('manual')+n('contacts')+n('other')
-      lines.push(title,
+      const notices = n('outsidePoll') + n('duringPoll')
+      lines.push(title)
+      if (date < firstDay) lines.push('SignalR・ロール書込の詳細は計測開始前')
+      else {
+        if (date === firstDay) lines.push('通知・応答・再接続・ロール書込は <t:'+Math.floor(since/1000)+':t> から集計')
+        lines.push('SignalR 有効通知 '+notices+'件（自発通知の推定 '+n('outsidePoll')+' / 照会関連 '+n('duringPoll')+'）',
+          '照会応答（推定）あり '+n('answered')+' ・ なし '+n('unanswered')+' ・ 再接続 '+n('reconnect')+'回')
+      }
+      const roles = date < firstDay ? '' : ' ・ ロール書込成功（付与 '+n('added')+' / 解除 '+n('removed')+'）'
+      lines.push(
         '通知で変更 '+n('push')+' ・ 照会で補正（推定） '+n('correction')+' ・ オフライン推定 '+n('inferred'),
         '待ち最大 '+n('waiting')+'人 ・ 最長 '+duration(n('longest')),
         'Resonite '+res+'件（自動 '+n('auto')+' / 有効化 '+n('manual')+' / 連絡先 '+n('contacts')+' / その他 '+n('other')+'）',
-        'Discord REST 応答 '+n('discord')+'件')
+        'Discord REST 応答 '+n('discord')+'件'+roles)
     }
     return lines.join('\n')
   }

@@ -43,7 +43,7 @@ const res = createResoniteClient({
 })
 const metricsTimer = setInterval(() => {
   const metrics = res.takeMetrics()
-  if (!metrics.watched && !metrics.sent && !metrics.valid) return
+  if (!metrics.watched && !metrics.sent && !metrics.valid && !metrics.listenOk && !metrics.listenFailed) return
   log.info(metrics, 'Presence diagnostics')
 }, 60000).unref()
 const { get, all, enable, disable } = registrations(db, res.requestFriend, (previous, activated) => {
@@ -180,6 +180,7 @@ async function reconcile(guild: Guild) {
       const route = Routes.guildMemberRole(guild.id,user,role)
       if (add) await bot.rest.put(route)
       else await bot.rest.delete(route)
+      daily.count(add ? 'added' : 'removed')
     })
   } catch (error) {
     retryRoles = Date.now() + 60000

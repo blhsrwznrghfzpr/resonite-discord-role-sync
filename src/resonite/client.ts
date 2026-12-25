@@ -1,7 +1,7 @@
 import type { Metrics } from '../metrics.ts'
 import { fetchUsername } from './users.ts'
-import { HubConnectionBuilder, HttpTransportType, LogLevel } from '@microsoft/signalr'
-import { api, authorization } from './api.ts'
+import { authorization } from './api.ts'
+import { invokeStatus, statusHub } from './hub.ts'
 import { fetchContacts, friendRequests, mutualFriends } from './contacts.ts'
 import { trackPresence, type LastPresence } from './presence.ts'
 import { sessionKeeper } from './session.ts'
@@ -23,9 +23,7 @@ export function createResoniteClient({ userId, token, log, metrics, onChange, hi
   uid.parse(userId)
   if (!token) throw Error('Missing Resonite session token')
   const headers = authorization(userId, token)
-  const hub = new HubConnectionBuilder().withUrl(api + '/hub', {
-    headers, skipNegotiation: true, transport: HttpTransportType.WebSockets
-  }).configureLogging(LogLevel.None).build()
+  const hub = statusHub(headers)
   let contacts: Map<string,Contact> | undefined
   let friends = new Set<string>()
   const request = friendRequests(userId, headers, payload => {
@@ -45,6 +43,7 @@ export function createResoniteClient({ userId, token, log, metrics, onChange, hi
 
   let generation = 0
   let connected = false
+  let connectedBefore = false
   let nextStart = 0
   let failures = 0
   const contactInterval = 30 * 60000
@@ -54,10 +53,19 @@ export function createResoniteClient({ userId, token, log, metrics, onChange, hi
   let contactsChanged = false
   let pending = false
   let closed = false
+  let receiving = false
+  const listening = new Set<string>()
+  const retryListenAt = new Map<string,number>()
+  let preferSubscription = false
+  let listenOk = 0, listenFailed = 0
 
   function disconnect() {
     generation++
+    receiving = false
     connected = false
+    listening.clear()
+    retryListenAt.clear()
+    preferSubscription = false
     presence.setFriends(undefined)
   }
   hub.onclose(() => {
@@ -65,7 +73,54 @@ export function createResoniteClient({ userId, token, log, metrics, onChange, hi
     disconnect()
     log.warn('SignalR disconnected')
   })
-  hub.on('ReceiveStatusUpdate', presence.receive)
+  hub.on('ReceiveStatusUpdate', raw => {
+    if (receiving) presence.receive(raw)
+  })
+
+  function nextSubscription() {
+    const now = Date.now()
+    let retry: string | undefined
+    let earliest = Infinity
+    for (const id of watchedIds) {
+      if (!friends.has(id) || listening.has(id)) continue
+      const at = retryListenAt.get(id)
+      if (at === undefined) return id
+      if (at <= now && at < earliest) {
+        earliest = at
+        retry = id
+      }
+    }
+    return retry
+  }
+
+  function subscriptionStatus() {
+    if (!connected || !contacts || interrupted) return
+    let total = 0, active = 0, failed = 0
+    for (const id of watchedIds) {
+      if (!friends.has(id)) continue
+      total++
+      if (listening.has(id)) active++
+      else if (retryListenAt.has(id)) failed++
+    }
+    return { total, active, failed }
+  }
+
+  // A rejected subscription must not tear down working polls or other listeners.
+  async function subscribe(id: string, epoch: number) {
+    metrics?.count('other')
+    try {
+      await invokeStatus(hub, 'ListenOnContact', id)
+      if (epoch !== generation) return
+      retryListenAt.delete(id)
+      listening.add(id)
+      listenOk++
+    } catch {
+      if (epoch !== generation) return
+      listenFailed++
+      if (watchedIds.includes(id)) retryListenAt.set(id, Date.now() + 5 * 60000)
+      log.warn('SignalR contact subscription failed; status polling remains active')
+    }
+  }
 
   function interrupt() {
     interrupted = true
@@ -83,8 +138,11 @@ export function createResoniteClient({ userId, token, log, metrics, onChange, hi
     const epoch = generation
     try {
       if (!connected) {
+        receiving = true
         await hub.start()
         if (generation !== epoch) return
+        if (connectedBefore) metrics?.count('reconnect')
+        connectedBefore = true
         connected = true
         log.info('SignalR connected')
         contactsChanged = true
@@ -99,6 +157,8 @@ export function createResoniteClient({ userId, token, log, metrics, onChange, hi
           if (closed) return
           contacts = new Map(list.map(c => [c.id,c]))
           friends = mutualFriends(list)
+          for (const id of listening) if (!friends.has(id)) listening.delete(id)
+          for (const id of retryListenAt.keys()) if (!friends.has(id)) retryListenAt.delete(id)
           if (!watchedIds.some(id => !friends.has(id))) nextRefresh = undefined
           contactsChanged = true
           if (generation !== epoch) return
@@ -113,23 +173,25 @@ export function createResoniteClient({ userId, token, log, metrics, onChange, hi
         presence.setFriends(friends)
       }
       while (epoch === generation && !interrupted && !contactsChanged) {
-        const task = presence.nextRequest()
-        if (!task) break
+        // A sustained backlog of routine polls must still let subscriptions start.
+        const candidate = nextSubscription()
+        const task = presence.nextRequest(preferSubscription && candidate !== undefined)
+        if (!task) {
+          if (candidate && presence.reserveAutomatic()) {
+            preferSubscription = false
+            await subscribe(candidate, epoch)
+          }
+          break
+        }
+        if (task.automatic) preferSubscription = true
         const {id, complete} = task
-        let timer: ReturnType<typeof setTimeout> | undefined
         try {
-          const result = await Promise.race([
-            hub.invoke('RequestStatus', id, true),
-            new Promise<never>((_, reject) => {
-              timer = setTimeout(() => reject(Error('Status request timed out')), 15000)
-            })
-          ])
-          if (result === false) throw Error('Status request rejected')
+          await invokeStatus(hub, 'RequestStatus', id)
           if (epoch === generation) complete(true)
         } catch (error) {
           if (epoch === generation) complete(false)
           throw error
-        } finally { clearTimeout(timer) }
+        }
       }
       if (epoch !== generation || interrupted) return
       failures = 0
@@ -164,8 +226,23 @@ export function createResoniteClient({ userId, token, log, metrics, onChange, hi
     await hub.stop()
   }
 
-  return { refresh, interrupt, activate:presence.activate, requestFriend, getUsername, getPresence: presence.getPresence, stop,
+  return {
+    refresh, interrupt, activate:presence.activate, requestFriend, getUsername, getPresence: presence.getPresence, stop,
     contactName: (id: string) => names.get(id),
-    forget(id: string) { presence.forget(id) },
-    queue: presence.queue, getDiagnostics: presence.getDiagnostics, takeMetrics: presence.takeMetrics }
+    forget(id: string) {
+      watchedIds = watchedIds.filter(watched => watched !== id)
+      retryListenAt.delete(id)
+      presence.forget(id)
+    },
+    queue: presence.queue, getDiagnostics: presence.getDiagnostics, subscriptionStatus,
+    connectionState(): 'connected' | 'connecting' | 'disconnected' {
+      if (connected) return 'connected'
+      return receiving ? 'connecting' : 'disconnected'
+    },
+    takeMetrics() {
+      const counts = { ...presence.takeMetrics(), listenOk, listenFailed }
+      listenOk = listenFailed = 0
+      return counts
+    }
+  }
 }

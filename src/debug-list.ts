@@ -7,7 +7,7 @@ import type { PresenceDiagnostics, ResoniteClient } from './resonite/index.ts'
 type DebugSource = {
   summary?: (now:number) => string
   all: () => Link[]
-  res: Pick<ResoniteClient, 'getPresence' | 'getDiagnostics' | 'contactName'>
+  res: Pick<ResoniteClient, 'getPresence' | 'getDiagnostics' | 'contactName' | 'subscriptionStatus' | 'connectionState'>
   syncedAt: ReadonlyMap<string, number>
 }
 
@@ -37,7 +37,10 @@ function diagnosis(link: Link, source: DebugSource): Diagnosis {
   const presence = source.res.getPresence(link.res)
   if (presence.mutual === false) return 'pending'
   const goal = target(link, presence)
-  if (goal === 'offline' && source.res.getDiagnostics(link.res).reason === 'inferredOffline') return 'inferred'
+  if (goal === 'offline') {
+    const info = source.res.getDiagnostics(link.res)
+    if (info.inferred || info.reason === 'inferredOffline') return 'inferred'
+  }
   return goal === 'clear' ? 'pending' : goal
 }
 
@@ -76,14 +79,27 @@ export function debugListReply(owner: string, page: number, permissions: Paramet
   rows.sort((a,b) => order[a.state] - order[b.state] || a.link.discord.localeCompare(b.link.discord))
   const { pages, current, visible } = listPage(rows, page)
   const totals = { hold:0, pending:0, inferred:0, online:0, offline:0, disabled:0 }
-  for (const row of rows) totals[row.state]++
-  const summary = [
+  let lastNotice: number | undefined
+  for (const {link, state} of rows) {
+    totals[state]++
+    if (state === 'disabled' || state === 'pending') continue
+    const at = source.res.getDiagnostics(link.res).receivedAt
+    if (at !== undefined && (lastNotice === undefined || at > lastNotice)) lastNotice = at
+  }
+  const connection = {connected:'🟢 接続中', connecting:'🟡 接続処理中', disconnected:'⚪ 未接続'}[source.res.connectionState()]
+  const subscriptions = source.res.subscriptionStatus()
+  const summary = rows.length ? [
     '登録 ' + rows.length + '人　hold ' + totals.hold + '人',
     'オンライン ' + totals.online + '人　オフライン ' + (totals.offline + totals.inferred) + '人（推定 ' + totals.inferred + '人）',
     '相互フレンド未成立 ' + totals.pending + '人　同期停止中 ' + totals.disabled + '人'
-  ]
+  ] : ['登録者はいません。']
+  summary.push('SignalR ' + connection + ' ・ 最終有効通知 ' + time(lastNotice,'未受信'),
+    subscriptions
+      ? 'SignalR 購読 ' + subscriptions.active + '/' + subscriptions.total + '人 ・ 再試行待ち ' + subscriptions.failed + '人'
+      : 'SignalR 購読準備中'
+  )
   const embed = new EmbedBuilder().setColor(0x5268dc).setTitle('Resonite 同期診断一覧')
-    .setDescription([rows.length ? summary.join('\n') : '登録者はいません。', source.summary?.(now)].filter(Boolean).join('\n\n'))
+    .setDescription([summary.join('\n'), source.summary?.(now)].filter(Boolean).join('\n\n'))
     .setFooter({text:current + ' / ' + pages + ' ページ ・ 詳細は /debug member:@対象者'})
     .setTimestamp(now)
   for (const { link, state } of visible) embed.addFields(field(link, state, source, now))

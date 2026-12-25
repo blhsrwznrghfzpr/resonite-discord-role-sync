@@ -18,7 +18,7 @@ export function statusText(goal: Target, info: PresenceDiagnostics) {
       default: lines.push('まだ有効な状態通知を受信していません。')
     }
   } else lines.push(goal === 'online' ? 'オンライン（online）' : 'オフライン（offline）')
-  if (goal === 'offline' && info.reason === 'inferredOffline') {
+  if (goal === 'offline' && (info.inferred || info.reason === 'inferredOffline')) {
     lines.push('5分以上離れた2回の状態要求後に通知が届かなかったためオフラインと推定しています。')
   }
   if (info.reason === 'saved') {
